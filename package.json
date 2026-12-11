@@ -17,11 +17,13 @@
     "preview": "vite preview",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
-    "prepare": "husky"
+    "prepare": "husky",
+    "knip": "knip"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
     "husky": "^9.1.7",
+    "knip": "^6.55.0",
     "lint-staged": "^17.7.0",
     "typescript": "~7.0.2",
     "vite": "^8.4.0"
