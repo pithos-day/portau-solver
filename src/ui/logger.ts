@@ -50,3 +50,20 @@ export function logFrame(canvas: HTMLCanvasElement, reason: string): string | nu
   );
   return `${session}/${name}.jpg`;
 }
+
+/**
+ * 画面認識のテスト用に、画面（劣化しない PNG）と読み取った内容を test/fixtures/<name>.png / .json に保存する。
+ * 保存したファイル名（拡張子なし）を返す。
+ */
+export async function saveFixture(canvas: HTMLCanvasElement, labels: unknown): Promise<string> {
+  const name = `capture-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}`;
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw new Error("画面を画像にできませんでした");
+  const post = async (ext: string, body: BodyInit) => {
+    const res = await fetch(`/__fixture?name=${name}&ext=${ext}`, { method: "POST", body });
+    if (!res.ok) throw new Error(`保存できませんでした（${res.status}）`);
+  };
+  await post("png", blob);
+  await post("json", `${JSON.stringify(labels, null, 2)}\n`);
+  return name;
+}

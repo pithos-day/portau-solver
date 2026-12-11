@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
 const LOG_DIR = "logs";
+const FIXTURE_DIR = "test/fixtures";
 
 function readBody(req: IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -24,6 +25,7 @@ function safe(name: string): string {
  * - POST /__log?session=…        1 行の JSON を logs/<session>.jsonl に追記
  * - POST /__game?name=…           終わった試合の記録を logs/games/<name>.json に保存
  * - POST /__frame?session=…&name=… 画面のスクリーンショット（JPEG）を logs/<session>/<name>.jpg に保存
+ * - POST /__fixture?name=…&ext=png|json 画面認識のテスト用の画像とラベルを test/fixtures/<name>.<ext> に保存
  */
 function localLog(): Plugin {
   const handler = async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
@@ -39,6 +41,12 @@ function localLog(): Plugin {
         mkdirSync(join(LOG_DIR, "games"), { recursive: true });
         writeFileSync(
           join(LOG_DIR, "games", `${safe(url.searchParams.get("name") ?? "game")}.json`),
+          body,
+        );
+      } else if (url.pathname === "/__fixture") {
+        const ext = url.searchParams.get("ext") === "json" ? "json" : "png";
+        writeFileSync(
+          join(FIXTURE_DIR, `${safe(url.searchParams.get("name") ?? "fixture")}.${ext}`),
           body,
         );
       } else if (url.pathname === "/__frame") {

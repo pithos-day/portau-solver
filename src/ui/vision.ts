@@ -11,9 +11,10 @@ import {
 } from "../vision/recognize";
 import { type SeenState, syncSeen } from "../vision/sync";
 import type { AppState } from "./appState";
-import { logEvent, logFrame } from "./logger";
+import { logEvent, logFrame, saveFixture } from "./logger";
 
-const TEMPLATE_KEY = "portau-solver:templates";
+// 文字の切り出し方を変えたら番号を上げる（前の切り出し方で覚えた見本は合わなくなる）
+const TEMPLATE_KEY = "portau-solver:templates:v2";
 const AUTO_KEY = "portau-solver:vision-auto";
 /** 同じ読み取り結果がこの回数続いたら反映する（アニメーション中の途中経過を拾わないため）。 */
 const STABLE_FRAMES = 3;
@@ -92,6 +93,9 @@ export class VisionController {
   private status = "";
   private unknownLogKey = "";
   private unknownLoggedAt = 0;
+  /** 読み込んだ画面の通し番号。同じ画面を何度もログに残さないために使う。 */
+  private frameId = 0;
+  private unknownLoggedFrame = -1;
   private root: HTMLElement | null = null;
   private readonly host: VisionHost;
 
@@ -134,10 +138,15 @@ export class VisionController {
   private dynamicHtml(): string {
     const parts: string[] = [];
     if (this.status) parts.push(`<p class="small vision-status">${this.status}</p>`);
-    if (this.obs && !this.auto && this.unknowns.length === 0) {
-      parts.push(
-        '<button type="button" class="ghost small" data-action="vision-apply">いまの画面を反映</button>',
-      );
+    if (this.obs && this.unknowns.length === 0) {
+      const buttons = [
+        '<button type="button" class="ghost small" data-action="vision-fixture" title="画面と読み取った内容を test/fixtures/ に保存します。pnpm templates で初期の見本に入ります">この画面を fixture に保存</button>',
+      ];
+      if (!this.auto)
+        buttons.unshift(
+          '<button type="button" class="ghost small" data-action="vision-apply">いまの画面を反映</button>',
+        );
+      parts.push(`<div class="vision-buttons">${buttons.join("")}</div>`);
     }
     if (this.unknowns.length > 0) {
       const items = this.unknowns
@@ -221,6 +230,9 @@ export class VisionController {
         return true;
       case "vision-apply":
         this.applyNow();
+        return true;
+      case "vision-fixture":
+        void this.saveFixture();
         return true;
       case "vision-learn":
         this.learn(Number(el.dataset.index), Number(el.dataset.card));
@@ -310,6 +322,7 @@ export class VisionController {
     const ctx = this.canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
     ctx.drawImage(video, 0, 0);
+    this.frameId++;
     this.process(ctx.getImageData(0, 0, this.canvas.width, this.canvas.height), false);
   }
 
@@ -320,6 +333,7 @@ export class VisionController {
     const ctx = this.canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
     ctx.drawImage(bitmap, 0, 0);
+    this.frameId++;
     this.process(ctx.getImageData(0, 0, bitmap.width, bitmap.height), true);
   }
 
@@ -368,12 +382,14 @@ export class VisionController {
 
   /** 読み取れないカードが出たら、画面ごと保存する（同じ状態は 10 秒に 1 回まで）。 */
   private logUnknowns(obs: Observation): void {
-    if (this.unknowns.length === 0) return;
+    // 覚えさせるたびに同じ画面を読み直すので、1 つの画面は 1 回だけ残す
+    if (this.unknowns.length === 0 || this.unknownLoggedFrame === this.frameId) return;
     const key = this.unknowns.map((u) => u.where).join(",");
     const now = Date.now();
     if (key === this.unknownLogKey && now - this.unknownLoggedAt < 10_000) return;
     this.unknownLogKey = key;
     this.unknownLoggedAt = now;
+    this.unknownLoggedFrame = this.frameId;
     logEvent("vision-unknown", {
       frame: logFrame(this.canvas, "unknown"),
       unknowns: this.unknowns.map((u) => ({
@@ -384,6 +400,26 @@ export class VisionController {
       })),
       readings: summarize(obs),
     });
+  }
+
+  /** いまの画面と読み取った内容を、画面認識のテスト用に保存する。 */
+  private async saveFixture(): Promise<void> {
+    const seen = this.obs ? this.toSeen(this.obs) : null;
+    if (!seen) return;
+    const board: Record<string, Card> = {};
+    seen.board.forEach((c, slot) => {
+      if (c !== null) board[String(slot)] = c;
+    });
+    // PNG にするのに数秒かかることがあるので、押したことが分かるようにしておく
+    this.status = "fixture に保存中…";
+    this.refresh();
+    try {
+      const name = await saveFixture(this.canvas, { board, hands: seen.hands, turn: seen.turn });
+      this.status = `test/fixtures/${name}.png に保存しました`;
+    } catch (e) {
+      this.status = e instanceof Error ? e.message : String(e);
+    }
+    this.refresh();
   }
 
   private applySeen(seen: SeenState, key: string): void {
