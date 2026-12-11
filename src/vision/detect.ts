@@ -32,6 +32,8 @@ interface Component {
   maxX: number;
   maxY: number;
   area: number;
+  /** 行ごとの左右の端の間の画素数の合計（傾いた長方形でも、塗りつぶしの割合を外接矩形より正しく測れる）。 */
+  span: number;
 }
 
 /** 2 値マスクの 4 近傍の連結成分。 */
@@ -41,7 +43,8 @@ export function components(mask: Uint8Array, width: number, height: number): Com
   const out: Component[] = [];
   for (let start = 0; start < mask.length; start++) {
     if (!mask[start] || seen[start]) continue;
-    const c: Component = { minX: width, minY: height, maxX: -1, maxY: -1, area: 0 };
+    const c: Component = { minX: width, minY: height, maxX: -1, maxY: -1, area: 0, span: 0 };
+    const rows = new Map<number, [number, number]>();
     seen[start] = 1;
     stack.push(start);
     while (stack.length > 0) {
@@ -49,6 +52,12 @@ export function components(mask: Uint8Array, width: number, height: number): Com
       const x = i % width;
       const y = (i - x) / width;
       c.area++;
+      const row = rows.get(y);
+      if (!row) rows.set(y, [x, x]);
+      else {
+        if (x < row[0]) row[0] = x;
+        if (x > row[1]) row[1] = x;
+      }
       if (x < c.minX) c.minX = x;
       if (x > c.maxX) c.maxX = x;
       if (y < c.minY) c.minY = y;
@@ -64,6 +73,7 @@ export function components(mask: Uint8Array, width: number, height: number): Com
       if (y > 0) push(i - width);
       if (y < height - 1) push(i + width);
     }
+    for (const [a, b] of rows.values()) c.span += b - a + 1;
     out.push(c);
   }
   return out;
@@ -91,8 +101,11 @@ export function findCardBlobs(frame: Frame): Rect[] {
     .filter((c) => {
       const cw = c.maxX - c.minX + 1;
       const ch = c.maxY - c.minY + 1;
-      const fill = c.area / (cw * ch);
-      return ch >= minH && ch <= h * 0.35 && cw >= ch * 0.5 && fill > 0.35;
+      // 絵札は地の色が縁にしか残らないので、扇形の端で大きく傾くと外接矩形に対する割合が小さくなる。
+      // 行ごとの左右の端の間（傾いたカードの形）に対する割合で測り、平均の幅で細い筋を除く
+      const fill = c.area / c.span;
+      const meanW = c.span / ch;
+      return ch >= minH && ch <= h * 0.35 && cw >= ch * 0.5 && fill > 0.4 && meanW >= ch * 0.25;
     })
     .map((c) => ({
       x: c.minX * STEP,
