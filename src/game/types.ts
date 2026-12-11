@@ -17,7 +17,7 @@ export const JOKER_COUNT = 4;
 /** プレイヤー番号。0 = 自分、1 = 相手。 */
 export type PlayerId = 0 | 1;
 
-export interface PlayerState {
+interface PlayerState {
   hand: Card[];
   score: number;
   /** 残りの「カード1枚の交換」回数（初期値 4）。 */

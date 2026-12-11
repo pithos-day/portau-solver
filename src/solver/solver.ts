@@ -1,7 +1,7 @@
 import { applyAction, isGameOver, legalActions, placementPoints } from "../game/rules";
 import { type Action, type Card, DEAD, type GameState, JOKER, type Rules } from "../game/types";
 
-export interface ActionValue {
+interface ActionValue {
   action: Action;
   /** この行動を取ったときの、試合終了時の「自分の得点 − 相手の得点」の期待値。 */
   value: number;
@@ -36,7 +36,7 @@ function isDeadRank(board: readonly (Card | null)[], card: Card): boolean {
 }
 
 /** 置くことも奪うこともできないランクを DEAD にまとめ、手札を並べ替えて状態を正規化する。 */
-export function canonicalize(state: GameState): GameState {
+function canonicalize(state: GameState): GameState {
   const { board } = state;
   const mapCard = (c: Card) => (isDeadRank(board, c) ? DEAD : c);
   const deck = [...state.deck];
@@ -106,7 +106,7 @@ const MEMO_LIMIT = 1_500_000;
 /** 空きスロットがこの数以下なら終盤とみなし、交換を多めに読む。 */
 const ENDGAME_EMPTY_SLOTS = 3;
 
-export class Solver {
+class Solver {
   private memo = new Map<string, MemoEntry>();
   private nodes = 0;
   private cut = false;
