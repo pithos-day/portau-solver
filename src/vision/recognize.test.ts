@@ -2,27 +2,112 @@ import { readdirSync, readFileSync } from "node:fs";
 import { PNG } from "pngjs";
 import { describe, expect, it } from "vitest";
 import templates from "./defaultTemplates.json";
-import { type GlyphTemplate, recognize } from "./recognize";
+import { type GlyphTemplate, templateFromPatch } from "./glyph";
+import { type Observation, recognize } from "./recognize";
 
-describe("recognize", () => {
-  // test/fixtures/ の画像（画面の読み取りパネルの「この画面を fixture に保存」で増やせる）をすべて読む
-  const fixtures = readdirSync("test/fixtures")
-    .filter((f) => f.endsWith(".png"))
-    .map((f) => f.replace(/\.png$/, ""));
-  it.each(fixtures)("%s から盤面・両者の手札・手番を読み取る", (name) => {
-    const frame = PNG.sync.read(readFileSync(`test/fixtures/${name}.png`));
-    const obs = recognize(frame, templates as GlyphTemplate[]);
-    const expected = JSON.parse(readFileSync(`test/fixtures/${name}.json`, "utf8"));
-    const board = obs.board.map((r) => (r ? r.card : null));
-    expect(board).toEqual(Array.from({ length: 13 }, (_, i) => expected.board[String(i)] ?? null));
-    expect(obs.hands.map((h) => h.map((r) => r.card))).toEqual(expected.hands);
-    expect(obs.turn).toBe(expected.turn);
+interface Expected {
+  board: Record<string, number>;
+  hands: [number[], number[]];
+  turn: 0 | 1 | null;
+}
+
+// test/fixtures/ の画像（画面の読み取りパネルの「この画面を fixture に保存」で増やせる）をすべて読む。
+// 見本は公式のカード画像だけから作っているので、どの fixture も見本作りには使っていない
+const fixtures = readdirSync("test/fixtures")
+  .filter((f) => f.endsWith(".png"))
+  .map((f) => f.replace(/\.png$/, ""))
+  .sort()
+  .map((name) => ({
+    name,
+    frame: PNG.sync.read(readFileSync(`test/fixtures/${name}.png`)),
+    expected: JSON.parse(readFileSync(`test/fixtures/${name}.json`, "utf8")) as Expected,
+  }));
+const official = templates as GlyphTemplate[];
+
+/** 読み取り結果と正解を、カード 1 枚ずつの組にする。 */
+function pairs(obs: Observation, expected: Expected) {
+  const out: { where: string; read: number | null; want: number | null }[] = [];
+  obs.board.forEach((r, slot) => {
+    out.push({
+      where: `盤面 ${slot}`,
+      read: r?.card ?? null,
+      want: expected.board[String(slot)] ?? null,
+    });
   });
+  for (const id of [0, 1] as const) {
+    obs.hands[id].forEach((r, i) => {
+      out.push({ where: `手札 ${id}-${i}`, read: r.card, want: expected.hands[id][i] ?? null });
+    });
+  }
+  return out;
+}
 
+describe("recognize（公式画像の見本だけ）", () => {
+  const results = fixtures.map((f) => ({ ...f, obs: recognize(f.frame, official) }));
+
+  it.each(results)(
+    "$name: カードの位置・枚数・手番を読み取り、読めたカードは取り違えない",
+    ({ obs, expected }) => {
+      // 置かれている場所と手札の枚数
+      expect(obs.board.map((r) => r !== null)).toEqual(
+        Array.from({ length: 13 }, (_, i) => expected.board[String(i)] !== undefined),
+      );
+      expect(obs.hands.map((h) => h.length)).toEqual(expected.hands.map((h) => h.length));
+      expect(obs.turn).toBe(expected.turn);
+      // 分からないカードは「分からない」のままでよい（画面で覚えさせる）が、別のカードと読んではいけない
+      const wrong = pairs(obs, expected).filter((p) => p.read !== null && p.read !== p.want);
+      expect(wrong).toEqual([]);
+    },
+  );
+
+  it("全体の 9 割以上のカードを読める", () => {
+    const all = results
+      .flatMap(({ obs, expected }) => pairs(obs, expected))
+      .filter((p) => p.want !== null);
+    const read = all.filter((p) => p.read === p.want).length;
+    expect(read / all.length).toBeGreaterThanOrEqual(0.9);
+  });
+});
+
+describe("recognize（画面で覚えた見本を足す）", () => {
+  /** fixture の中で読めなかったカードを、正解のランクで覚えさせた見本。 */
+  const learnedFrom = (f: (typeof fixtures)[number]): GlyphTemplate[] => {
+    const obs = recognize(f.frame, official);
+    const out: GlyphTemplate[] = [];
+    obs.board.forEach((r, slot) => {
+      const want = f.expected.board[String(slot)];
+      const t =
+        r?.card === null && r.patch && want !== undefined && templateFromPatch(want, r.patch);
+      if (t) out.push(t);
+    });
+    for (const id of [0, 1] as const) {
+      obs.hands[id].forEach((r, i) => {
+        const want = f.expected.hands[id][i];
+        const t =
+          r.card === null && r.patch && want !== undefined && templateFromPatch(want, r.patch);
+        if (t) out.push(t);
+      });
+    }
+    return out;
+  };
+
+  // ほかの fixture で覚えたものだけを使う（同じ画面で覚えたものは使わない）
+  it.each(fixtures)("$name: ほかの画面で覚えたランクはすべて読める", (f) => {
+    const learned = fixtures.filter((o) => o !== f).flatMap(learnedFrom);
+    const obs = recognize(f.frame, [...official, ...learned]);
+    const known = new Set(learned.map((t) => t.card));
+    for (const p of pairs(obs, f.expected)) {
+      if (p.read === null && p.want !== null && !known.has(p.want)) continue;
+      expect(p, p.where).toEqual({ ...p, read: p.want });
+    }
+  });
+});
+
+describe("recognize（見本なし）", () => {
   it("見本がなければカードは分からないままにする", () => {
     const frame = PNG.sync.read(readFileSync("test/fixtures/ja-start.png"));
     const obs = recognize(frame, []);
     expect(obs.hands[0]).toHaveLength(4);
-    expect(obs.hands[0].every((r) => r.card === null && r.feature !== null)).toBe(true);
+    expect(obs.hands[0].every((r) => r.card === null && r.patch !== null)).toBe(true);
   });
 });

@@ -1,16 +1,41 @@
 import { components, type Frame, isCream, isInk, type Rect } from "./detect.ts";
 
-const GRID_W = 10;
-const GRID_H = 14;
+/** 見本と照合するときのマス目の大きさ（文字の外接矩形に余白を足した範囲を等分する）。 */
+const GRID_W = 20;
+const GRID_H = 28;
+/** 外接矩形の外に足す余白（幅・高さに対する割合）。文字の外が地の色であることも照合に含める。 */
+const PAD_X = 0.2;
+const PAD_Y = 0.12;
 
-/** カード隅のランク文字の特徴量。 */
-export interface GlyphFeature {
-  /** GRID_W × GRID_H のマス目ごとのインクの割合。 */
-  grid: number[];
+/**
+ * カード隅のランク文字のまわりの切り出し。見本との照合は、外接矩形の取り方を少しずつ
+ * 変えながらこの切り出しの上で行う（スートの記号が下に付いてくる、カードが傾いて写る、
+ * などで外接矩形がずれても合うように）。
+ */
+export interface GlyphPatch {
+  width: number;
+  height: number;
+  /** 画素ごとのインクの濃さ（0〜1）。カードの地の色からどれだけ離れているか。 */
+  ink: number[];
+  /** 文字の外接矩形（切り出しの中の座標）。 */
+  box: Rect;
+  /** 濃いインクの平均色（0〜1）。ジョーカー（黒）と J（赤・青緑）の区別に使う。 */
+  color: [number, number, number];
+}
+
+/**
+ * 認識に使う見本。公式のカード画像（assets/cards/）から scripts/build-templates.ts で作るか、
+ * 画面で「覚える」と、読み取った文字から作る。同じランクに見本が複数あってよい。
+ */
+export interface GlyphTemplate {
+  /** 0 = ジョーカー、1〜13 = A〜K。 */
+  card: number;
+  /** GRID_W × GRID_H のインクの濃さ（ぼかして平均 0・長さ 1 にしたもの）。 */
+  map: number[];
   /** 文字の幅 / 高さ。 */
   aspect: number;
-  /** インクの平均色（0〜1）。ジョーカー（黒）と J（赤・青緑）の区別に使う。 */
-  color: [number, number, number];
+  /** インクが黒か（ジョーカー）。 */
+  dark: boolean;
 }
 
 /** カード隅の切り出し範囲（カードの外接矩形に対する割合）。 */
@@ -18,16 +43,19 @@ const CORNER_W = 0.36;
 const CORNER_H = 0.42;
 /** 外接矩形は粗く求めているので、少し外側から切り出す。 */
 const MARGIN = 0.06;
+/** 切り出しの端からこの画素数以内にある、この面積以下のインクは背景の残りとみなす。 */
+const SPECK_EDGE = 2;
+const SPECK_AREA = 4;
+/** 地の色からの差（0〜255）がこの範囲で、インクの濃さが 0 から 1 になる。 */
+const INK_LOW = 25;
+const INK_HIGH = 95;
 
 /**
- * カードの左上の隅からランク文字を探して特徴量にする。見つからなければ null。
+ * カードの左上の隅からランク文字を探し、まわりを切り出す。見つからなければ null。
  * 切り出し範囲の端に触れるインクは背景や絵柄とみなして捨て、周りがカードの地の色に
  * 囲まれた一番上の文字（10 なら 2 文字分）を使う。
  */
-export function extractGlyph(
-  frame: Frame,
-  card: Rect,
-): { feature: GlyphFeature; box: Rect } | null {
+export function extractGlyph(frame: Frame, card: Rect): { patch: GlyphPatch; box: Rect } | null {
   // 光の当たり方で文字が薄く写ることがあるので、見つからなければ「地の色でないもの」を文字として探し直す
   return extractWith(frame, card, true);
 }
@@ -36,7 +64,7 @@ function extractWith(
   frame: Frame,
   card: Rect,
   faint: boolean,
-): { feature: GlyphFeature; box: Rect } | null {
+): { patch: GlyphPatch; box: Rect } | null {
   const cx = Math.max(0, Math.round(card.x - card.w * MARGIN));
   const cy = Math.max(0, Math.round(card.y - card.h * MARGIN));
   const cw = Math.min(frame.width - cx, Math.round(card.w * (CORNER_W + MARGIN)));
@@ -44,6 +72,8 @@ function extractWith(
   if (cw < 8 || ch < 8) return null;
   const ink = new Uint8Array(cw * ch);
   const cream = new Uint8Array(cw * ch);
+  const creamSum = [0, 0, 0];
+  let creamN = 0;
   const d = frame.data;
   for (let y = 0; y < ch; y++) {
     for (let x = 0; x < cw; x++) {
@@ -51,8 +81,29 @@ function extractWith(
       const r = d[i] ?? 0;
       const g = d[i + 1] ?? 0;
       const b = d[i + 2] ?? 0;
-      if (isCream(r, g, b)) cream[y * cw + x] = 1;
-      else if (faint || isInk(r, g, b)) ink[y * cw + x] = 1;
+      if (isCream(r, g, b)) {
+        cream[y * cw + x] = 1;
+        creamSum[0] += r;
+        creamSum[1] += g;
+        creamSum[2] += b;
+        creamN++;
+      } else if (faint || isInk(r, g, b)) ink[y * cw + x] = 1;
+    }
+  }
+  if (creamN === 0) return null;
+  const base = creamSum.map((v) => v / creamN);
+  // 地の色からの離れ具合でインクの濃さを測る（2 値にすると、ぼけた画面とくっきりした公式画像で
+  // 線の太さが変わってしまう）
+  const soft = new Float32Array(cw * ch);
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      const i = ((cy + y) * frame.width + cx + x) * 4;
+      const diff = Math.max(
+        Math.abs((d[i] ?? 0) - (base[0] ?? 0)),
+        Math.abs((d[i + 1] ?? 0) - (base[1] ?? 0)),
+        Math.abs((d[i + 2] ?? 0) - (base[2] ?? 0)),
+      );
+      soft[y * cw + x] = Math.min(1, Math.max(0, (diff - INK_LOW) / (INK_HIGH - INK_LOW)));
     }
   }
 
@@ -81,19 +132,62 @@ function extractWith(
     };
   };
 
-  // カードの外（上端より上、左端より左）を除く。文字がカードの縁に近くても背景とつながらないようにする
+  // カードの外（上端より上、左端より左）を除く。文字がカードの縁に近くても背景とつながらないようにする。
+  // 列ごとに「最初に地の色が 2 画素続く位置」を縁とするが、縁のすぐそばの文字（3 や Q の上端など）では
+  // 文字の下まで進んでしまう。そこで縁を直線で当てはめ、直線のすぐ近くに地の色が 1 画素でもあれば
+  // そこを縁とする（重なった手札で直線が隣のカードの縁に合ったときは、近くが背景なので使われない）
   const isCreamAt = (x: number, y: number) => cream[y * cw + x] === 1;
-  for (let x = 0; x < cw; x++) {
+  const firstTop = Array.from({ length: cw }, (_, x) => {
     let y = 0;
     while (y < ch - 1 && !(isCreamAt(x, y) && isCreamAt(x, y + 1))) y++;
-    for (let k = 0; k < y; k++) ink[k * cw + x] = 0;
-  }
-  for (let y = 0; y < ch; y++) {
+    return y;
+  });
+  const firstLeft = Array.from({ length: ch }, (_, y) => {
     let x = 0;
     while (x < cw - 1 && !(isCreamAt(x, y) && isCreamAt(x + 1, y))) x++;
-    for (let k = 0; k < x; k++) ink[y * cw + k] = 0;
+    return x;
+  });
+  const topEdge = edgeLine(firstTop);
+  const leftEdge = edgeLine(firstLeft);
+  for (let x = 0; x < cw; x++) {
+    let y = firstTop[x] ?? 0;
+    const e = topEdge(x);
+    for (let yy = Math.max(0, e - EDGE_NEAR); yy <= e + EDGE_NEAR && yy < y; yy++) {
+      if (isCreamAt(x, yy)) {
+        y = yy;
+        break;
+      }
+    }
+    for (let k = 0; k < y; k++) {
+      ink[k * cw + x] = 0;
+      soft[k * cw + x] = 0;
+    }
+  }
+  for (let y = 0; y < ch; y++) {
+    let x = firstLeft[y] ?? 0;
+    const e = leftEdge(y);
+    for (let xx = Math.max(0, e - EDGE_NEAR); xx <= e + EDGE_NEAR && xx < x; xx++) {
+      if (isCreamAt(xx, y)) {
+        x = xx;
+        break;
+      }
+    }
+    for (let k = 0; k < x; k++) {
+      ink[y * cw + k] = 0;
+      soft[y * cw + k] = 0;
+    }
   }
 
+  // 切り出しの端の近くに残った背景の小さな点を消す（膨らませたときに文字と切り出しの端をつながないように）
+  for (const c of components(ink, cw, ch)) {
+    if (c.area > SPECK_AREA || (c.minX > SPECK_EDGE && c.minY > SPECK_EDGE)) continue;
+    for (let y = c.minY; y <= c.maxY; y++) {
+      for (let x = c.minX; x <= c.maxX; x++) {
+        ink[y * cw + x] = 0;
+        soft[y * cw + x] = 0;
+      }
+    }
+  }
   // 細い線がアンチエイリアスで途切れるので、3×3 で膨らませてから連結成分を取る
   const thick = new Uint8Array(cw * ch);
   for (let y = 0; y < ch; y++) {
@@ -172,54 +266,316 @@ function extractWith(
   const gh = box.maxY - box.minY + 1;
   if (gh < 5) return null;
 
-  const grid = new Array<number>(GRID_W * GRID_H).fill(0);
-  const counts = new Array<number>(GRID_W * GRID_H).fill(0);
+  // 照合で外接矩形を広げたり下に伸ばしたりするので、まわりも含めて切り出す
+  const px0 = Math.max(0, box.minX - Math.ceil(gw * 0.6));
+  const px1 = Math.min(cw - 1, box.maxX + Math.ceil(gw * 0.6));
+  const py0 = Math.max(0, box.minY - Math.ceil(gh * 0.3));
+  const py1 = Math.min(ch - 1, box.maxY + Math.ceil(gh * 0.6));
+  const pw = px1 - px0 + 1;
+  const ph = py1 - py0 + 1;
+  const patchInk = new Array<number>(pw * ph);
   let sr = 0;
   let sg = 0;
   let sb = 0;
   let n = 0;
-  for (let y = box.minY; y <= box.maxY; y++) {
-    for (let x = box.minX; x <= box.maxX; x++) {
-      const gx = Math.min(GRID_W - 1, Math.floor(((x - box.minX) / gw) * GRID_W));
-      const gy = Math.min(GRID_H - 1, Math.floor(((y - box.minY) / gh) * GRID_H));
-      const k = gy * GRID_W + gx;
-      counts[k] = (counts[k] ?? 0) + 1;
-      if (ink[y * cw + x]) {
-        grid[k] = (grid[k] ?? 0) + 1;
-        const i = ((cy + y) * frame.width + cx + x) * 4;
-        sr += d[i] ?? 0;
-        sg += d[i + 1] ?? 0;
-        sb += d[i + 2] ?? 0;
-        n++;
+  for (let y = 0; y < ph; y++) {
+    for (let x = 0; x < pw; x++) {
+      const v = soft[(py0 + y) * cw + px0 + x] ?? 0;
+      patchInk[y * pw + x] = Math.round(v * 1000) / 1000;
+      const inBox =
+        px0 + x >= box.minX && px0 + x <= box.maxX && py0 + y >= box.minY && py0 + y <= box.maxY;
+      if (inBox && v > 0.5) {
+        // 縁のぼけた画素は地の色が混ざるので、濃いところだけで色を測る
+        const i = ((cy + py0 + y) * frame.width + cx + px0 + x) * 4;
+        const wt = v * v;
+        sr += (d[i] ?? 0) * wt;
+        sg += (d[i + 1] ?? 0) * wt;
+        sb += (d[i + 2] ?? 0) * wt;
+        n += wt;
       }
     }
   }
-  for (let k = 0; k < grid.length; k++)
-    grid[k] = (counts[k] ?? 0) > 0 ? (grid[k] ?? 0) / (counts[k] ?? 1) : 0;
+  if (n === 0) return null;
   return {
-    feature: {
-      grid,
-      aspect: gw / gh,
+    patch: {
+      width: pw,
+      height: ph,
+      ink: patchInk,
+      box: { x: box.minX - px0, y: box.minY - py0, w: gw, h: gh },
       color: [sr / n / 255, sg / n / 255, sb / n / 255],
     },
     box: { x: cx + box.minX, y: cy + box.minY, w: gw, h: gh },
   };
 }
 
-/** 2 つの特徴量の距離。小さいほど似ている。 */
-export function glyphDistance(a: GlyphFeature, b: GlyphFeature): number {
-  let shape = 0;
-  for (let k = 0; k < a.grid.length; k++) {
-    const diff = (a.grid[k] ?? 0) - (b.grid[k] ?? 0);
-    shape += diff * diff;
+/**
+ * カードの縁の位置（列ごと・行ごとに最初に地の色になった位置 first）に直線を当てはめる。
+ * 縁のそばに文字があると first はそこだけ奥にずれるので、傾きを振って「直線の近くに乗る点が
+ * 一番多い」ものを選ぶ。直線の位置は奥にずれた点に引っ張られないよう、下側の分位点で決める。
+ */
+function edgeLine(first: readonly number[]): (i: number) => number {
+  const n = first.length;
+  let best = { a: 0, b: 0, score: -1 };
+  for (let b = -EDGE_MAX_SLOPE; b <= EDGE_MAX_SLOPE + 1e-9; b += EDGE_SLOPE_STEP) {
+    const offsets = first.map((v, i) => v - b * i).sort((p, q) => p - q);
+    const a = offsets[Math.floor(n * 0.2)] ?? 0;
+    let score = 0;
+    for (const o of offsets) if (o >= a - 1 && o <= a + 1.5) score++;
+    if (score > best.score) best = { a, b, score };
   }
-  shape = Math.sqrt(shape / a.grid.length);
-  const aspect = Math.abs(Math.log(a.aspect / b.aspect));
-  // 色は「黒っぽいか」だけを見る（赤と青緑はどのランクにもある）
-  const dark = (c: [number, number, number]) => {
-    const max = Math.max(...c);
-    return max === 0 || (max - Math.min(...c)) / max < 0.3;
+  const { a, b } = best;
+  return (i) => Math.round(a + b * i);
+}
+const EDGE_MAX_SLOPE = 0.3;
+const EDGE_SLOPE_STEP = 0.02;
+/** 当てはめた縁からこの画素数以内の地の色を縁とみなす。 */
+const EDGE_NEAR = 2;
+
+/**
+ * インクが黒っぽいか（ジョーカー）。赤と青緑はどのランクにもあるので、色はこれだけを見る。
+ * ゲームの画面では黒も青みがかって写り、赤は紫寄りにくすむので、「赤みがなく、鮮やかさが低い」で見分ける。
+ */
+function isDarkInk(color: readonly number[]): boolean {
+  const [r = 0, g = 0, b = 0] = color;
+  if (r > b) return false;
+  const max = Math.max(r, g, b);
+  return max === 0 || (max - Math.min(r, g, b)) / max < DARK_SATURATION;
+}
+const DARK_SATURATION = 0.6;
+
+const CELLS = GRID_W * GRID_H;
+
+/**
+ * 切り出しの中の矩形（余白込み）を GRID_W × GRID_H に縮めたインクの濃さ（各マスの中心を
+ * 双線形補間で測る）。angle（ラジアン）を付けると、矩形を中心のまわりに回して測る（傾いて写ったカード用）。
+ */
+function sample(patch: GlyphPatch, rect: Rect, angle: number, out: Float32Array): void {
+  const { width, height, ink } = patch;
+  const fullW = rect.w * (1 + 2 * PAD_X);
+  const fullH = rect.h * (1 + 2 * PAD_Y);
+  const cellW = fullW / GRID_W;
+  const cellH = fullH / GRID_H;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  // 画素 (i, j) の値は画素の中心 (i + 0.5, j + 0.5) のものとして補間する
+  const cx = rect.x + rect.w / 2 - 0.5;
+  const cy = rect.y + rect.h / 2 - 0.5;
+  const px = (xi: number, yi: number) =>
+    xi < 0 || yi < 0 || xi >= width || yi >= height ? 0 : (ink[yi * width + xi] as number);
+  for (let gy = 0; gy < GRID_H; gy++) {
+    const v = (gy + 0.5) * cellH - fullH / 2;
+    // 行の左端の位置と、1 マス右へ進むごとの増分
+    let x = cx + (0.5 * cellW - fullW / 2) * cos - v * sin;
+    let y = cy + (0.5 * cellW - fullW / 2) * sin + v * cos;
+    const stepX = cellW * cos;
+    const stepY = cellW * sin;
+    for (let gx = 0; gx < GRID_W; gx++, x += stepX, y += stepY) {
+      const x0 = Math.floor(x);
+      const y0 = Math.floor(y);
+      const fx = x - x0;
+      const fy = y - y0;
+      let p00: number;
+      let p10: number;
+      let p01: number;
+      let p11: number;
+      if (x0 >= 0 && y0 >= 0 && x0 + 1 < width && y0 + 1 < height) {
+        const k = y0 * width + x0;
+        p00 = ink[k] as number;
+        p10 = ink[k + 1] as number;
+        p01 = ink[k + width] as number;
+        p11 = ink[k + width + 1] as number;
+      } else {
+        p00 = px(x0, y0);
+        p10 = px(x0 + 1, y0);
+        p01 = px(x0, y0 + 1);
+        p11 = px(x0 + 1, y0 + 1);
+      }
+      out[gy * GRID_W + gx] =
+        (p00 * (1 - fx) + p10 * fx) * (1 - fy) + (p01 * (1 - fx) + p11 * fx) * fy;
+    }
+  }
+}
+
+/** 少しぼかして（1-2-1 のフィルタ）平均 0・長さ 1 にする（内積がそのまま正規化相互相関になる）。 */
+function normalize(grid: Float32Array): Float32Array | null {
+  const tmp = new Float32Array(CELLS);
+  for (let y = 0; y < GRID_H; y++) {
+    for (let x = 0; x < GRID_W; x++) {
+      const k = y * GRID_W + x;
+      const l = x > 0 ? (grid[k - 1] as number) : 0;
+      const r = x < GRID_W - 1 ? (grid[k + 1] as number) : 0;
+      tmp[k] = l + 2 * (grid[k] as number) + r;
+    }
+  }
+  const out = new Float32Array(CELLS);
+  let sum = 0;
+  for (let y = 0; y < GRID_H; y++) {
+    for (let x = 0; x < GRID_W; x++) {
+      const k = y * GRID_W + x;
+      const u = y > 0 ? (tmp[k - GRID_W] as number) : 0;
+      const d = y < GRID_H - 1 ? (tmp[k + GRID_W] as number) : 0;
+      const v = u + 2 * (tmp[k] as number) + d;
+      out[k] = v;
+      sum += v;
+    }
+  }
+  const mean = sum / CELLS;
+  let norm = 0;
+  for (let k = 0; k < CELLS; k++) {
+    const v = (out[k] as number) - mean;
+    out[k] = v;
+    norm += v * v;
+  }
+  if (norm < 1e-9) return null;
+  norm = Math.sqrt(norm);
+  for (let k = 0; k < CELLS; k++) out[k] = (out[k] as number) / norm;
+  return out;
+}
+
+/** 読み取った文字をそのまま見本にする（画面で「覚える」とき）。 */
+export function templateFromPatch(card: number, patch: GlyphPatch): GlyphTemplate | null {
+  const grid = new Float32Array(CELLS);
+  sample(patch, patch.box, 0, grid);
+  const map = normalize(grid);
+  if (!map) return null;
+  return {
+    card,
+    map: Array.from(map, (v) => Math.round(v * 10000) / 10000),
+    aspect: patch.box.w / patch.box.h,
+    dark: isDarkInk(patch.color),
   };
-  const color = dark(a.color) === dark(b.color) ? 0 : 1;
-  return shape + 0.5 * aspect + 0.5 * color;
+}
+
+/**
+ * 外接矩形の取り方の候補（上端と左端は合わせたまま高さ・幅を変える）。文字の下にスートの記号や
+ * 縦書きの JOKER の次の文字がつながって高くなる、10 の 1 と 0 の片方を取りこぼす、などを吸収する。
+ */
+const HEIGHT_FACTORS = [0.42, 0.48, 0.55, 0.62, 0.7, 0.78, 0.85, 0.92, 1, 1.12, 1.25];
+const WIDTH_FACTORS = [0.9, 1, 1.1];
+/** カードの傾き（ラジアン）。盤面のカードは扇形に並んで、端ほど大きく傾いて写る。 */
+const ANGLES = [-0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3];
+/** 詰めるのは、粗く探した距離が一番近いものからこの差までの見本だけ。 */
+const REFINE_MARGIN = 0.15;
+
+/** 文字の縦横比の比（読み取り / 見本）がこの範囲なら差を付けない。盤面のカードは奥に倒れて写るので横長になる。 */
+const ASPECT_MIN = 0.8;
+const ASPECT_MAX = 1.9;
+
+/** 見本の map を Float32Array にしたものを覚えておく（見本の配列は呼ぶたびに作り直されることがある）。 */
+const prepared = new WeakMap<GlyphTemplate, Float32Array>();
+function mapOf(t: GlyphTemplate): Float32Array {
+  let m = prepared.get(t);
+  if (!m) {
+    m = Float32Array.from(t.map);
+    prepared.set(t, m);
+  }
+  return m;
+}
+
+/** 外接矩形の取り方：[高さ, 幅, 傾き] の候補の番号と、左右・上下のずらし（画素）。 */
+type Pose = [number, number, number, number, number];
+
+interface Candidate {
+  map: Float32Array;
+  aspect: number;
+  pose: Pose;
+}
+
+/**
+ * 切り出した文字と見本の距離（小さいほど似ている）を、見本ごとに一番合う外接矩形で測り、
+ * 一番近い見本を返す。距離は 1 − 正規化相互相関に、縦横比と色の食い違いの罰を足したもの。
+ */
+export function matchGlyph(
+  patch: GlyphPatch,
+  templates: readonly GlyphTemplate[],
+): { template: GlyphTemplate | null; distance: number; margin: number } {
+  if (templates.length === 0)
+    return { template: null, distance: Number.POSITIVE_INFINITY, margin: 0 };
+  const dark = isDarkInk(patch.color);
+  const grid = new Float32Array(CELLS);
+  const b = patch.box;
+  const cache = new Map<string, Candidate | null>();
+  const candidate = (pose: Pose): Candidate | null => {
+    const [hi, wi, ai, dx, dy] = pose;
+    const hf = HEIGHT_FACTORS[hi];
+    const wf = WIDTH_FACTORS[wi];
+    const angle = ANGLES[ai];
+    if (hf === undefined || wf === undefined || angle === undefined) return null;
+    const key = pose.join(",");
+    if (cache.has(key)) return cache.get(key) ?? null;
+    const rect = { x: b.x + dx, y: b.y + dy, w: b.w * wf, h: b.h * hf };
+    sample(patch, rect, angle, grid);
+    const map = normalize(grid);
+    const c = map && { map, aspect: rect.w / rect.h, pose };
+    cache.set(key, c);
+    return c;
+  };
+  const distance = (t: GlyphTemplate, c: Candidate) => {
+    const m = mapOf(t);
+    let dot = 0;
+    for (let k = 0; k < CELLS; k++) dot += (c.map[k] as number) * (m[k] as number);
+    const ratio = Math.log(c.aspect / t.aspect);
+    const aspect = Math.max(0, ratio - Math.log(ASPECT_MAX), Math.log(ASPECT_MIN) - ratio);
+    return 1 - dot + 0.5 * aspect + (dark === t.dark ? 0 : 0.5);
+  };
+
+  // 粗く探す：幅はそのまま、ずらしなしで、高さと傾きの組み合わせすべて
+  const coarse: Candidate[] = [];
+  const unitWidth = WIDTH_FACTORS.indexOf(1);
+  for (let hi = 0; hi < HEIGHT_FACTORS.length; hi++) {
+    for (let ai = 0; ai < ANGLES.length; ai++) {
+      const c = candidate([hi, unitWidth, ai, 0, 0]);
+      if (c) coarse.push(c);
+    }
+  }
+  const results = templates.map((t) => {
+    let best: Candidate | null = null;
+    let d = Number.POSITIVE_INFINITY;
+    for (const c of coarse) {
+      const dc = distance(t, c);
+      if (dc < d) {
+        d = dc;
+        best = c;
+      }
+    }
+    return { t, best, d };
+  });
+  const coarseBest = Math.min(...results.map((r) => r.d));
+
+  // 近い見本だけ、高さ・幅・傾き・位置を 1 段ずつ動かして、良くならなくなるまで詰める
+  let template: GlyphTemplate | null = null;
+  let bestD = Number.POSITIVE_INFINITY;
+  const perCard = new Map<number, number>();
+  for (const r of results) {
+    let d = r.d;
+    if (r.best && d <= coarseBest + REFINE_MARGIN) {
+      let at = r.best.pose;
+      for (let improved = true; improved; ) {
+        improved = false;
+        for (let axis = 0; axis < 5; axis++) {
+          for (const step of [-1, 1]) {
+            const next = [...at] as Pose;
+            next[axis] = (next[axis] as number) + step;
+            if (Math.abs(next[3]) > 2 || Math.abs(next[4]) > 2) continue;
+            const c = candidate(next);
+            if (!c) continue;
+            const dc = distance(r.t, c);
+            if (dc < d - 1e-6) {
+              d = dc;
+              at = next;
+              improved = true;
+            }
+          }
+        }
+      }
+    }
+    perCard.set(r.t.card, Math.min(perCard.get(r.t.card) ?? Number.POSITIVE_INFINITY, d));
+    if (d < bestD) {
+      bestD = d;
+      template = r.t;
+    }
+  }
+  let second = Number.POSITIVE_INFINITY;
+  for (const [card, d] of perCard) if (card !== template?.card) second = Math.min(second, d);
+  return { template, distance: bestD, margin: second - bestD };
 }

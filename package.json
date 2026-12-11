@@ -21,6 +21,7 @@
     "knip": "knip",
     "check": "tsc",
     "test": "vitest run",
+    "cards": "node scripts/cards.ts",
     "templates": "node scripts/build-templates.ts"
   },
   "devDependencies": {
