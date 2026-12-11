@@ -451,7 +451,6 @@ function renderDeck(): string {
     .join("");
   return `
     <aside class="side right">
-      ${vision.html()}
       <div class="deck-zone" data-drop="${encode({ type: "deck" })}">
         <h2>山札 <span class="muted small">残り ${deckTotal(deck)} 枚</span></h2>
         <p class="hint">手札や盤面（初期の 1 枚）へドラッグ。間違えたカードはここへ戻せます。</p>
@@ -488,7 +487,10 @@ function render(): void {
     </header>
     <div class="layout">
       ${renderResult()}
-      ${renderTable()}
+      <div class="center">
+        ${renderTable()}
+        ${vision.html()}
+      </div>
       ${renderDeck()}
     </div>`;
   if (settingsOpen) root.querySelector("details")?.setAttribute("open", "");

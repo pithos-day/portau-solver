@@ -508,10 +508,25 @@ button:disabled {
 
 /* ---- 右: 画面から読み取る ---- */
 
+.center {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
 .vision {
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 10px;
-  margin-bottom: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.vision-main {
+  flex: 1;
+  min-width: 0;
 }
 
 .vision-buttons {
@@ -527,11 +542,11 @@ button:disabled {
 
 .vision-preview {
   display: block;
-  width: 100%;
+  width: min(384px, 45%);
   height: auto;
   border-radius: 6px;
-  margin: 6px 0;
   background: #000;
+  flex: none;
 }
 
 .vision-preview[hidden] {
@@ -670,7 +685,7 @@ button:disabled {
     grid-template-columns: minmax(0, 1fr) 240px;
   }
 
-  .table {
+  .center {
     grid-column: 1;
     grid-row: 1;
   }
@@ -692,7 +707,7 @@ button:disabled {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .table,
+  .center,
   .side.right,
   .side.left {
     grid-column: 1;
@@ -700,8 +715,16 @@ button:disabled {
     position: static;
   }
 
-  .table {
+  .center {
     order: -1;
+  }
+
+  .vision {
+    flex-direction: column;
+  }
+
+  .vision-preview {
+    width: 100%;
   }
 
   .board {

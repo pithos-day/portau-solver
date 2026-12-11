@@ -113,6 +113,7 @@ export class VisionController {
     if (!visionAvailable()) return "";
     return `
       <section class="vision">
+        <div class="vision-main">
         <h2>画面から読み取る</h2>
         <p class="hint">Warframe の画面を共有すると、盤面と手札を読み取って自動で反映します（ゲームには何も入力しません）。</p>
         <div class="vision-buttons">
@@ -124,8 +125,9 @@ export class VisionController {
           <label class="ghost file-button">画像から<input type="file" accept="image/*" data-action="vision-file" hidden /></label>
         </div>
         <label class="check"><input type="checkbox" data-action="vision-auto" ${this.auto ? "checked" : ""} /> 読み取った内容を自動で反映</label>
-        <canvas class="vision-preview" width="240" height="135" ${this.frame ? "" : "hidden"}></canvas>
         <div class="vision-dyn">${this.dynamicHtml()}</div>
+        </div>
+        <canvas class="vision-preview" width="384" height="216" ${this.frame ? "" : "hidden"}></canvas>
       </section>`;
   }
 
