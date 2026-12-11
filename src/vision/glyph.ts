@@ -28,6 +28,15 @@ export function extractGlyph(
   frame: Frame,
   card: Rect,
 ): { feature: GlyphFeature; box: Rect } | null {
+  // 光の当たり方で文字が薄く写ることがあるので、見つからなければ「地の色でないもの」を文字として探し直す
+  return extractWith(frame, card, true);
+}
+
+function extractWith(
+  frame: Frame,
+  card: Rect,
+  faint: boolean,
+): { feature: GlyphFeature; box: Rect } | null {
   const cx = Math.max(0, Math.round(card.x - card.w * MARGIN));
   const cy = Math.max(0, Math.round(card.y - card.h * MARGIN));
   const cw = Math.min(frame.width - cx, Math.round(card.w * (CORNER_W + MARGIN)));
@@ -42,27 +51,34 @@ export function extractGlyph(
       const r = d[i] ?? 0;
       const g = d[i + 1] ?? 0;
       const b = d[i + 2] ?? 0;
-      if (isInk(r, g, b)) ink[y * cw + x] = 1;
-      else if (isCream(r, g, b)) cream[y * cw + x] = 1;
+      if (isCream(r, g, b)) cream[y * cw + x] = 1;
+      else if (faint || isInk(r, g, b)) ink[y * cw + x] = 1;
     }
   }
 
+  /** 成分を囲む枠のうち地の色の割合。全体と左右の辺それぞれで測る。 */
   const creamAround = (c: { minX: number; minY: number; maxX: number; maxY: number }) => {
-    let n = 0;
-    let total = 0;
+    const ratio = (x0: number, x1: number, y0: number, y1: number, ring: boolean) => {
+      let n = 0;
+      let total = 0;
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          if (ring && y !== y0 && y !== y1 && x !== x0 && x !== x1) continue;
+          if (x < 0 || y < 0 || x >= cw || y >= ch) continue;
+          total++;
+          if (cream[y * cw + x]) n++;
+        }
+      }
+      return total > 0 ? n / total : 0;
+    };
     const x0 = c.minX - 2;
     const x1 = c.maxX + 2;
     const y0 = c.minY - 2;
     const y1 = c.maxY + 2;
-    for (let y = y0; y <= y1; y++) {
-      for (let x = x0; x <= x1; x++) {
-        if (y !== y0 && y !== y1 && x !== x0 && x !== x1) continue;
-        if (x < 0 || y < 0 || x >= cw || y >= ch) continue;
-        total++;
-        if (cream[y * cw + x]) n++;
-      }
-    }
-    return total > 0 ? n / total : 0;
+    return {
+      all: ratio(x0, x1, y0, y1, true),
+      sides: Math.min(ratio(x0, x0, y0, y1, false), ratio(x1, x1, y0, y1, false)),
+    };
   };
 
   // カードの外（上端より上、左端より左）を除く。文字がカードの縁に近くても背景とつながらないようにする
@@ -92,15 +108,16 @@ export function extractGlyph(
       }
     }
   }
+  // 文字は左右とも地の色に挟まれる。カードの縁の影など、片側が背景の成分は捨てる
+  const isSurrounded = (c: { minX: number; minY: number; maxX: number; maxY: number }) => {
+    const r = creamAround(c);
+    return r.all > 0.3;
+  };
   const minArea = Math.max(10, (cw * ch) / 300);
+  // 下端に触れる成分は残す（ジョーカーの縦書きの JOKER は切り出し範囲の下まで続く。
+  // 下の方は後で最初の空き行で切る）
   const comps = components(thick, cw, ch).filter(
-    (c) =>
-      c.area >= minArea &&
-      c.minX > 0 &&
-      c.minY > 0 &&
-      c.maxX < cw - 1 &&
-      c.maxY < ch - 1 &&
-      creamAround(c) > 0.3,
+    (c) => c.area >= minArea && c.minX > 0 && c.minY > 0 && c.maxX < cw - 1 && isSurrounded(c),
   );
   if (comps.length === 0) return null;
 
@@ -114,7 +131,8 @@ export function extractGlyph(
     const ch2 = c.maxY - c.minY + 1;
     const overlap = Math.min(c.maxY, top.maxY) - Math.max(c.minY, top.minY) + 1;
     const gap = Math.max(c.minX - top.maxX, top.minX - c.maxX);
-    return overlap >= 0.6 * ch2 && gap < topH * 0.6;
+    // 離れた小さな成分（隣のカードとの境目の影など）は含めない
+    return overlap >= 0.6 * ch2 && gap < topH * 0.4 && c.area >= top.area * 0.15;
   });
   const box = {
     minX: Math.min(...group.map((c) => c.minX)),
@@ -124,14 +142,22 @@ export function extractGlyph(
   };
   // 膨らませたせいで下のスート記号とつながることがあるので、元のインクで
   // 上から見て最初に空いた行で切る（ジョーカーの縦書きも最初の 1 文字になる）
+  const rowInk = (y: number) => {
+    let n = 0;
+    for (let x = box.minX; x <= box.maxX; x++) if (ink[y * cw + x]) n++;
+    return n;
+  };
   const rowHasInk = (y: number) => {
     for (let x = box.minX; x <= box.maxX; x++) if (ink[y * cw + x]) return true;
     return false;
   };
   while (box.minY < box.maxY && !rowHasInk(box.minY)) box.minY++;
   for (let y = box.minY + 1; y < box.maxY; y++) {
-    // 細い斜線は 1 行だけ途切れることがあるので、2 行続けて空いたところで切る
-    if (!rowHasInk(y) && !rowHasInk(y + 1)) {
+    // 細い斜線は 1 行だけ途切れることがあるので、2 行続けて空いたところで切る。
+    // 文字とスートの間に薄い滲みが数ドット残ることがあるので、文字の上の方（A の頂点など）を
+    // 過ぎたら 2 ドット以下の行も空きとみなす
+    const sparse = y - box.minY >= (box.maxY - box.minY) * 0.4 ? 2 : 0;
+    if (rowInk(y) <= sparse && rowInk(y + 1) <= sparse) {
       box.maxY = y - 1;
       break;
     }
