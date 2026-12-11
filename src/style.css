@@ -6,11 +6,15 @@
   --line: #ddd5c6;
   --accent: #1f8a8a;
   --accent-soft: #d8efed;
+  --felt: #1f3a40;
+  --felt-line: #2f565e;
   --card-bg: #fbf4e6;
+  --card-edge: #d8ccb4;
   --card-text: #c2454a;
-  --joker: #b8860b;
-  --slot-bg: #24434a;
-  --slot-text: #d9f1f1;
+  --joker: #a87a06;
+  --slot-bg: #2a4c54;
+  --slot-text: #a9d4d4;
+  --best: #f0b429;
   --danger: #b3261e;
   color-scheme: light;
 }
@@ -24,11 +28,10 @@
     --line: #343b40;
     --accent: #4fc1bd;
     --accent-soft: #1d3a3a;
-    --card-bg: #f4ead8;
-    --card-text: #c2454a;
-    --joker: #d4a53a;
-    --slot-bg: #203238;
-    --slot-text: #a7d6d6;
+    --felt: #16292e;
+    --felt-line: #284549;
+    --slot-bg: #203a40;
+    --slot-text: #8fbfbf;
     --danger: #f2827a;
     color-scheme: dark;
   }
@@ -42,11 +45,10 @@
   --line: #343b40;
   --accent: #4fc1bd;
   --accent-soft: #1d3a3a;
-  --card-bg: #f4ead8;
-  --card-text: #c2454a;
-  --joker: #d4a53a;
-  --slot-bg: #203238;
-  --slot-text: #a7d6d6;
+  --felt: #16292e;
+  --felt-line: #284549;
+  --slot-bg: #203a40;
+  --slot-text: #8fbfbf;
   --danger: #f2827a;
   color-scheme: dark;
 }
@@ -60,52 +62,41 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif;
-  line-height: 1.6;
+  line-height: 1.5;
+}
+
+body.dragging {
+  cursor: grabbing;
+  user-select: none;
 }
 
 #app {
-  max-width: 1000px;
+  max-width: 1500px;
   margin: 0 auto;
-  padding: 24px 16px 48px;
+  padding: 16px 16px 40px;
 }
 
 h1 {
   margin: 0;
-  font-size: 1.6rem;
+  font-size: 1.3rem;
 }
 
 h2 {
-  margin: 0;
-  font-size: 1.05rem;
+  margin: 0 0 8px;
+  font-size: 1rem;
 }
 
 h3 {
-  margin: 16px 0 4px;
-  font-size: 0.95rem;
+  margin: 12px 0 6px;
+  font-size: 0.9rem;
 }
 
-header {
-  margin-bottom: 16px;
+.top {
+  margin-bottom: 12px;
 }
 
-main {
-  display: grid;
-  gap: 16px;
-}
-
-.panel {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 16px;
-}
-
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
+.top p {
+  margin: 2px 0 0;
 }
 
 .muted {
@@ -113,13 +104,13 @@ main {
 }
 
 .small {
-  font-size: 0.85rem;
+  font-size: 0.82rem;
 }
 
 .hint {
   color: var(--muted);
-  font-size: 0.85rem;
-  margin: 4px 0 8px;
+  font-size: 0.8rem;
+  margin: 0 0 8px;
 }
 
 .error {
@@ -133,7 +124,7 @@ select {
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 6px;
-  padding: 2px 6px;
+  padding: 1px 6px;
 }
 
 button {
@@ -143,11 +134,11 @@ button {
 
 button:disabled {
   cursor: default;
-  opacity: 0.45;
+  opacity: 0.4;
 }
 
 .ghost {
-  background: transparent;
+  background: var(--panel);
   border: 1px solid var(--line);
   color: var(--text);
   border-radius: 8px;
@@ -159,54 +150,69 @@ button:disabled {
 }
 
 .ghost.small {
-  padding: 2px 8px;
-  font-size: 0.85rem;
+  padding: 1px 8px;
+  font-size: 0.8rem;
 }
 
 .ghost.danger {
   color: var(--danger);
 }
 
-.board {
+/* ---- 3 カラム ---- */
+
+.layout {
   display: grid;
-  grid-template-columns: repeat(13, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr) minmax(200px, 250px);
+  gap: 16px;
+  align-items: start;
 }
 
-.slot {
-  aspect-ratio: 2 / 3;
-  border-radius: 8px;
+.side {
+  background: var(--panel);
   border: 1px solid var(--line);
-  background: var(--slot-bg);
-  color: var(--slot-text);
+  border-radius: 12px;
+  padding: 14px;
+  position: sticky;
+  top: 12px;
+}
+
+/* ---- カード ---- */
+
+.card {
+  --w: 3.4rem;
+  width: var(--w);
+  height: calc(var(--w) * 1.4);
+  border-radius: 7px;
+  background: var(--card-bg);
+  color: var(--card-text);
+  border: 1px solid var(--card-edge);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 2px;
+  position: relative;
+  font-weight: 700;
+  font-size: 1.2rem;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+  flex: none;
 }
 
-.slot-rank {
-  font-weight: 700;
-  font-size: 1.1rem;
+.card[data-src] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
 
-.card {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 2.6rem;
-  height: 3.4rem;
-  padding: 0 4px;
-  border-radius: 6px;
-  background: var(--card-bg);
-  color: var(--card-text);
-  border: 1px solid #d8ccb4;
-  font-weight: 700;
+.card[data-src]:hover {
+  transform: translateY(-2px);
 }
 
 .card.joker {
   color: var(--joker);
-  font-size: 0.8rem;
+}
+
+.joker-face {
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
 }
 
 .card.fresh {
@@ -214,165 +220,369 @@ button:disabled {
   outline-offset: 2px;
 }
 
-.slot .card {
-  width: 100%;
-  height: 100%;
-  min-width: 0;
+.card.selected {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
 }
 
-.players {
+.card.placeholder {
+  background: transparent;
+  border: 1.5px dashed var(--felt-line);
+  color: var(--slot-text);
+  font-size: 0.75rem;
+  font-weight: 400;
+  box-shadow: none;
+}
+
+.card.drag-origin {
+  opacity: 0.35;
+}
+
+.drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 100;
+  pointer-events: none;
+  opacity: 0.9;
+  box-shadow: 0 8px 20px rgb(0 0 0 / 0.35);
+}
+
+.hint-best {
+  box-shadow:
+    0 0 0 2px var(--best),
+    0 0 12px rgb(240 180 41 / 0.5);
+}
+
+.hl {
+  box-shadow:
+    0 0 0 3px var(--accent),
+    0 0 14px var(--accent);
+}
+
+/* ---- 中央のテーブル ---- */
+
+.table {
+  background: var(--felt);
+  border-radius: 16px;
+  padding: 14px;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
+  gap: 14px;
+  color: #e8f2f2;
 }
 
-.player.active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+.seat {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+}
+
+.seat.active {
+  border-color: var(--best);
+  background: rgb(255 255 255 / 0.04);
+}
+
+.seat-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.88rem;
+}
+
+.seat-name {
+  font-weight: 700;
+  font-size: 1rem;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.seat-info input {
+  width: 3.6rem;
+  background: rgb(0 0 0 / 0.25);
+  color: #fff;
+  border-color: var(--felt-line);
 }
 
 .badge {
-  margin-left: 8px;
   font-size: 0.75rem;
-  background: var(--accent);
-  color: var(--panel);
+  background: var(--best);
+  color: #2b2100;
   border-radius: 999px;
-  padding: 1px 8px;
-  vertical-align: middle;
-}
-
-.stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 8px;
-}
-
-.stats input {
-  width: 4.5rem;
-  margin-left: 4px;
+  padding: 1px 10px;
+  font-weight: 700;
 }
 
 .hand {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-height: 3.6rem;
-  align-items: center;
-  margin-bottom: 8px;
+  justify-content: center;
+  gap: 10px;
+  min-height: 5.2rem;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1.5px dashed transparent;
 }
 
-.hand-card {
+.board {
+  display: grid;
+  grid-template-columns: repeat(13, minmax(0, 1fr));
+  gap: 5px;
+  padding: 12px 6px;
+  border-top: 1px solid var(--felt-line);
+  border-bottom: 1px solid var(--felt-line);
+}
+
+.slot {
+  aspect-ratio: 5 / 7;
+  border-radius: 7px;
+  background: var(--slot-bg);
+  color: var(--slot-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid transparent;
   position: relative;
 }
 
-.chip-btn {
-  position: absolute;
-  top: -8px;
-  right: -8px;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--text);
-  font-size: 0.75rem;
-  line-height: 1;
-  padding: 0;
+.slot-rank {
+  font-weight: 700;
+  font-size: 1.05rem;
 }
 
-.empty {
-  color: var(--muted);
-  font-size: 0.9rem;
+.slot.filled {
+  background: transparent;
 }
 
-.palette {
+.slot .card {
+  width: 100%;
+  height: 100%;
+  font-size: 1.05rem;
+}
+
+.controls {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 8px;
+  align-items: center;
 }
 
-.pal {
-  min-width: 2.2rem;
-  padding: 4px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--card-bg);
-  color: var(--card-text);
-  font-weight: 700;
-}
-
-.pal-joker {
-  color: var(--joker);
-}
-
-.pal.small {
-  min-width: 2rem;
-  padding: 2px 4px;
+.trade-zone {
+  flex: 1 1 220px;
+  border: 1.5px dashed var(--felt-line);
+  border-radius: 10px;
+  padding: 10px;
   font-size: 0.85rem;
+  text-align: center;
+  color: var(--slot-text);
 }
 
-.result {
-  border-color: var(--accent);
+.status {
+  font-size: 0.88rem;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.2);
 }
+
+.status.muted {
+  color: var(--slot-text);
+}
+
+.status.error {
+  color: #ffb4ab;
+}
+
+/* ---- 左: 行動の一覧 ---- */
 
 .best-card {
   background: var(--accent-soft);
   border-radius: 10px;
-  padding: 12px 16px;
-  margin: 8px 0 12px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
 }
 
 .best-action {
-  font-size: 1.3rem;
+  font-size: 1.1rem;
   font-weight: 700;
 }
 
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.92rem;
+.moves-head,
+.move {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3.6rem 3.4rem auto;
+  gap: 6px;
+  align-items: center;
 }
 
-th,
-td {
-  text-align: left;
-  padding: 6px 8px;
+.moves-head {
+  padding: 0 4px 4px;
   border-bottom: 1px solid var(--line);
 }
 
-td.num,
-th.num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+.moves {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  max-height: 60vh;
+  overflow-y: auto;
 }
 
-td:last-child {
-  white-space: nowrap;
-  width: 1%;
+.move {
+  padding: 5px 4px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.85rem;
 }
 
-tr.best td {
+.move:hover {
+  background: var(--accent-soft);
+}
+
+.move.best {
   font-weight: 700;
 }
 
-details summary {
+.move-ev,
+.move-gap {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 右: 山札 ---- */
+
+.deck-zone,
+.discard-pile {
+  border: 1.5px dashed transparent;
+  border-radius: 10px;
+  padding: 4px;
+}
+
+.deck {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(2.8rem, 1fr));
+  gap: 8px;
+}
+
+.deck-card {
+  --w: 100%;
+  height: auto;
+  aspect-ratio: 5 / 7;
+  font-size: 1rem;
+}
+
+.deck-card.gone {
+  opacity: 0.3;
+  box-shadow: none;
+}
+
+.count {
+  position: absolute;
+  right: 3px;
+  bottom: 1px;
+  font-size: 0.62rem;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.minis {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.mini {
+  min-width: 1.6rem;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--card-bg);
+  color: var(--card-text);
+  border: 1px solid var(--card-edge);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.mini.joker {
+  color: var(--joker);
+}
+
+.settings {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.settings summary {
   cursor: pointer;
-  list-style: none;
+  font-weight: 700;
+  font-size: 0.9rem;
 }
 
 .check {
   display: block;
   margin: 4px 0;
+  font-size: 0.85rem;
 }
 
-@media (max-width: 720px) {
-  .players {
-    grid-template-columns: 1fr;
+/* ドロップできる場所（他のルールより後に置いて優先させる） */
+.drop-ok,
+.slot.drop-ok {
+  border-color: var(--accent);
+  border-style: dashed;
+}
+
+.slot.drop-ok {
+  background: rgb(79 193 189 / 0.18);
+}
+
+.drop-hover,
+.slot.drop-hover {
+  border-style: solid;
+  background: rgb(79 193 189 / 0.32);
+}
+
+/* ---- 狭い画面 ---- */
+
+@media (max-width: 1100px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr) minmax(200px, 240px);
+  }
+
+  .table {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .side.right {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .side.left {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    position: static;
+  }
+}
+
+@media (max-width: 760px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .table,
+  .side.right,
+  .side.left {
+    grid-column: 1;
+    grid-row: auto;
+    position: static;
+  }
+
+  .table {
+    order: -1;
   }
 
   .board {
@@ -380,17 +590,10 @@ details summary {
   }
 
   .card {
-    min-width: 2.2rem;
-    height: 3rem;
+    --w: 2.9rem;
   }
 
-  th,
-  td {
-    padding: 6px 4px;
-  }
-
-  th:nth-child(3),
-  td:nth-child(3) {
-    display: none;
+  .deck {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
   }
 }

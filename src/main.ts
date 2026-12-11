@@ -1,22 +1,26 @@
 import "./style.css";
 import { cardLabel, slotLabel } from "./game/cards";
-import { deckTotal } from "./game/rules";
-import { type Card, JOKER, type PlayerId, SLOT_COUNT } from "./game/types";
+import { deckTotal, legalActions } from "./game/rules";
+import { type Action, type Card, JOKER, type PlayerId, SLOT_COUNT } from "./game/types";
 import type { SolveResult } from "./solver/solver";
 import type { SolveRequest, SolveResponse } from "./solver/worker";
 import {
   type AppState,
   applyToApp,
   boardCards,
+  type DragSource,
+  type DropTarget,
   initialAppState,
-  type SlotInput,
+  moveCard,
   toGameState,
 } from "./ui/appState";
+import { encode, markTargets, sameSource, setupDnd } from "./ui/dnd";
 import { describeAction, formatSigned } from "./ui/format";
 
 const STORAGE_KEY = "portau-solver:state";
 const PLAYER_NAMES = ["自分", "相手"] as const;
-const PALETTE: Card[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, JOKER];
+const DECK_ORDER: Card[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, JOKER];
+const HISTORY_LIMIT = 200;
 
 function loadState(): AppState {
   try {
@@ -42,26 +46,53 @@ function saveState(app: AppState): void {
 }
 
 let app = loadState();
+const history: AppState[] = [];
+let selected: DragSource | null = null;
+let status: { text: string; error: boolean } | null = null;
 let result: SolveResult | null = null;
 let solving = false;
 let solveError = "";
 let worker: Worker | null = null;
 let requestId = 0;
 let timer: number | undefined;
-/** 交換を反映したあと、まだ手札に追加されていない「引いたカード」の枚数。 */
-let pendingFresh = 0;
 
-const root = document.querySelector<HTMLDivElement>("#app");
-if (!root) throw new Error("#app がない");
+const rootEl = document.querySelector<HTMLDivElement>("#app");
+if (!rootEl) throw new Error("#app がない");
+const root: HTMLDivElement = rootEl;
 
-function update(next: AppState): void {
-  app = next;
-  // 古い結果の「反映」を押せないよう、再計算が終わるまで結果を消しておく
+function resetSolve(): void {
+  // 古い結果の「実行」を押せないよう、再計算が終わるまで結果を消しておく
   result = null;
   solving = true;
   solveError = "";
-  saveState(app);
   scheduleSolve();
+}
+
+function update(next: AppState, message?: string): void {
+  if (next === app) return;
+  history.push(app);
+  if (history.length > HISTORY_LIMIT) history.shift();
+  app = next;
+  selected = null;
+  status = message ? { text: message, error: false } : null;
+  saveState(app);
+  resetSolve();
+  render();
+}
+
+function undo(): void {
+  const prev = history.pop();
+  if (!prev) return;
+  app = prev;
+  selected = null;
+  status = { text: "1 つ前の状態に戻しました", error: false };
+  saveState(app);
+  resetSolve();
+  render();
+}
+
+function showError(text: string): void {
+  status = { text, error: true };
   render();
 }
 
@@ -76,19 +107,13 @@ function startSolve(): void {
   result = null;
   solveError = "";
   const { state, overused } = toGameState(app);
+  const finished = state.board.every((c) => c !== null);
   if (overused.length > 0) {
-    solving = false;
     solveError = `枚数が多すぎるカードがあります: ${overused.map(cardLabel).join(", ")}（各ランク 4 枚、ジョーカー 4 枚）`;
-    render();
-    return;
+  } else if (!finished && state.players[state.turn].hand.length === 0) {
+    solveError = `${PLAYER_NAMES[state.turn]}の手札を山札から入れてください。`;
   }
-  if (state.players[state.turn].hand.length === 0 && !state.board.every((c) => c !== null)) {
-    solving = false;
-    solveError = `${PLAYER_NAMES[state.turn]}の手札を入力してください。`;
-    render();
-    return;
-  }
-  if (state.board.every((c) => c !== null)) {
+  if (solveError || finished) {
     solving = false;
     render();
     return;
@@ -108,126 +133,162 @@ function startSolve(): void {
   };
   const request: SolveRequest = { id, state, rules: app.rules, timeLimitMs: app.timeLimitMs };
   w.postMessage(request);
-  render();
+}
+
+function canDrop(source: DragSource, target: DropTarget): boolean {
+  const r = moveCard(app, source, target);
+  return r.ok && r.app !== app;
+}
+
+function drop(source: DragSource, target: DropTarget): void {
+  const r = moveCard(app, source, target);
+  if (r.ok) update(r.app, r.message);
+  else showError(r.error);
 }
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
-function cardChip(card: Card, extra = ""): string {
-  const cls = card === JOKER ? "card joker" : "card";
-  return `<span class="${cls} ${extra}">${cardLabel(card)}</span>`;
+function cardFace(card: Card): string {
+  return card === JOKER
+    ? `<span class="face joker-face">JOKER</span>`
+    : `<span class="face">${cardLabel(card)}</span>`;
+}
+
+// ---- 中央: 盤面と手札 ----
+
+function bestAction(): Action | null {
+  return result?.actions[0]?.action ?? null;
+}
+
+function renderHand(id: PlayerId): string {
+  const hand = app.hands[id];
+  const isTurn = app.turn === id;
+  const best = bestAction();
+  const freshLeft = isTurn ? [...app.fresh] : [];
+  let bestMarked = false;
+  const cards = hand.map((card) => {
+    const fi = freshLeft.indexOf(card);
+    const fresh = fi >= 0;
+    if (fresh) freshLeft.splice(fi, 1);
+    const source: DragSource = { type: "hand", player: id, card };
+    const isBest = !bestMarked && isTurn && !!best && "card" in best && best.card === card;
+    if (isBest) bestMarked = true;
+    const cls = [
+      "card",
+      card === JOKER ? "joker" : "",
+      fresh ? "fresh" : "",
+      sameSource(selected, source) ? "selected" : "",
+      isBest ? "hint-best" : "",
+    ].join(" ");
+    const title = fresh ? "このターンに引いたカード（交換不可）" : "ドラッグして盤面や交換に出す";
+    return `<div class="${cls}" data-src="${encode(source)}" data-hl="hand-${id}-${card}" title="${title}">${cardFace(card)}</div>`;
+  });
+  for (let i = hand.length; i < app.rules.handSize; i++) {
+    cards.push(`<div class="card placeholder">${i === hand.length ? "引く" : ""}</div>`);
+  }
+  return `<div class="hand" data-drop="${encode({ type: "hand", player: id })}">${cards.join("")}</div>`;
+}
+
+function renderSeat(id: PlayerId): string {
+  const isTurn = app.turn === id;
+  const turnUi = isTurn
+    ? '<span class="badge">手番</span>'
+    : `<button type="button" class="ghost small" data-action="set-turn" data-player="${id}">手番にする</button>`;
+  return `
+    <div class="seat seat-${id} ${isTurn ? "active" : ""}">
+      <div class="seat-info">
+        <span class="seat-name">${PLAYER_NAMES[id]}</span>
+        ${turnUi}
+        <span class="spacer"></span>
+        <label>得点 <input type="number" step="1" value="${app.scores[id]}" data-action="score" data-player="${id}" /></label>
+        <label>交換残り <input type="number" min="0" max="4" step="1" value="${app.trades[id]}" data-action="trades" data-player="${id}" /></label>
+      </div>
+      ${renderHand(id)}
+    </div>`;
 }
 
 function renderBoard(): string {
   const board = boardCards(app);
+  const best = bestAction();
   const slots = app.board
     .map((s, slot) => {
-      const content =
-        s === "empty"
-          ? `<span class="slot-rank">${slotLabel(slot)}</span>`
-          : cardChip(board[slot] ?? JOKER);
-      return `<button type="button" class="slot slot-${s}" data-action="cycle-slot" data-slot="${slot}"
-        title="${slotLabel(slot)}: クリックで 空き → カード → ジョーカー を切り替え">${content}</button>`;
-    })
-    .join("");
-  return `
-    <section class="panel">
-      <div class="panel-head">
-        <h2>盤面</h2>
-        <button type="button" class="ghost" data-action="clear-board">盤面を空にする</button>
-      </div>
-      <p class="hint">スロットをクリックすると「空き → カード → ジョーカー」の順に切り替わります。</p>
-      <div class="board">${slots}</div>
-    </section>`;
-}
-
-function renderPlayer(id: PlayerId): string {
-  const hand = app.hands[id];
-  const isTurn = app.turn === id;
-  const freshLeft = [...app.fresh];
-  const chips = hand
-    .map((card, i) => {
-      const fi = isTurn ? freshLeft.indexOf(card) : -1;
-      const fresh = fi >= 0;
-      if (fresh) freshLeft.splice(fi, 1);
-      return `<span class="hand-card">
-          ${cardChip(card, fresh ? "fresh" : "")}
-          <button type="button" class="chip-btn" data-action="remove-card" data-player="${id}" data-index="${i}" aria-label="${cardLabel(card)} を外す">×</button>
-        </span>`;
-    })
-    .join("");
-  const palette = PALETTE.map(
-    (card) =>
-      `<button type="button" class="pal ${card === JOKER ? "pal-joker" : ""}" data-action="add-card" data-player="${id}" data-card="${card}" ${
-        hand.length >= app.rules.handSize ? "disabled" : ""
-      }>${cardLabel(card)}</button>`,
-  ).join("");
-  return `
-    <section class="panel player ${isTurn ? "active" : ""}">
-      <div class="panel-head">
-        <h2>${PLAYER_NAMES[id]}${isTurn ? '<span class="badge">手番</span>' : ""}</h2>
-        <button type="button" class="ghost" data-action="set-turn" data-player="${id}" ${isTurn ? "disabled" : ""}>手番にする</button>
-      </div>
-      <div class="stats">
-        <label>得点 <input type="number" step="1" value="${app.scores[id]}" data-action="score" data-player="${id}" /></label>
-        <label>残り交換 <input type="number" min="0" max="4" step="1" value="${app.trades[id]}" data-action="trades" data-player="${id}" /></label>
-      </div>
-      <div class="hand">${chips || '<span class="empty">手札なし</span>'}</div>
-      <div class="palette">${palette}</div>
-      ${
-        isTurn && app.fresh.length > 0
-          ? `<p class="hint">点線のカードはこのターンに交換で引いたため、もう交換できません。</p>`
-          : ""
+      const target = encode({ type: "slot", slot });
+      const isBest = !!best && "slot" in best && best.slot === slot;
+      const label = `<span class="slot-rank">${slotLabel(slot)}</span>`;
+      if (s === "empty") {
+        return `<div class="slot ${isBest ? "hint-best" : ""}" data-drop="${target}" data-hl="slot-${slot}">${label}</div>`;
       }
+      const card = board[slot] ?? JOKER;
+      const source: DragSource = { type: "slot", slot };
+      const cls = [
+        "card",
+        card === JOKER ? "joker" : "",
+        sameSource(selected, source) ? "selected" : "",
+      ].join(" ");
+      return `<div class="slot filled ${isBest ? "hint-best" : ""}" data-drop="${target}" data-hl="slot-${slot}">
+          <div class="${cls}" data-src="${encode(source)}" title="山札へドラッグすると盤面から外せます">${cardFace(card)}</div>
+        </div>`;
+    })
+    .join("");
+  return `<div class="board">${slots}</div>`;
+}
+
+function renderControls(): string {
+  const actions = legalActions(toGameState(app).state, app.rules);
+  const can = (kind: Action["kind"]) => actions.some((a) => a.kind === kind);
+  return `
+    <div class="controls">
+      <div class="trade-zone" data-drop="${encode({ type: "discard" })}" data-hl="discard">
+        <strong>交換</strong>（−1点）: ${PLAYER_NAMES[app.turn]}の手札をここへ
+      </div>
+      <button type="button" class="ghost" data-action="discard-hand" ${can("discardHand") ? "" : "disabled"}>手札を全部捨てる</button>
+      <button type="button" class="ghost" data-action="pass" ${can("pass") ? "" : "disabled"}>パス</button>
+      <button type="button" class="ghost" data-action="undo" ${history.length ? "" : "disabled"} title="Ctrl+Z">元に戻す</button>
+    </div>`;
+}
+
+function nextStep(): string {
+  const other = (1 - app.turn) as PlayerId;
+  const short = (id: PlayerId) => app.rules.handSize - app.hands[id].length;
+  const steps: string[] = [];
+  if (app.board.every((s) => s === "empty")) steps.push("初期の 1 枚を山札から盤面へ");
+  if (app.pendingFresh > 0)
+    steps.push(
+      `交換で引いたカードを山札から${PLAYER_NAMES[app.turn]}の手札へ（${app.pendingFresh} 枚）`,
+    );
+  if (short(other) > 0) steps.push(`${PLAYER_NAMES[other]}は山札から ${short(other)} 枚引く`);
+  if (app.pendingFresh === 0 && short(app.turn) > 0)
+    steps.push(`${PLAYER_NAMES[app.turn]}の手札を山札から入れる（あと ${short(app.turn)} 枚）`);
+  if (steps.length) return `次: ${steps.join(" / ")}`;
+  return `${PLAYER_NAMES[app.turn]}の番です。手札を盤面へドラッグしてください`;
+}
+
+function renderTable(): string {
+  const msg = status
+    ? `<div class="status ${status.error ? "error" : ""}">${escapeHtml(status.text)}</div>`
+    : `<div class="status muted">${escapeHtml(nextStep())}</div>`;
+  return `
+    <section class="table">
+      ${renderSeat(1)}
+      ${renderBoard()}
+      ${renderSeat(0)}
+      ${renderControls()}
+      ${msg}
     </section>`;
 }
 
-function renderSettings(): string {
-  const { deck } = toGameState(app).state;
-  const discarded = app.discarded
-    .map(
-      (card, i) =>
-        `<span class="hand-card">${cardChip(card)}<button type="button" class="chip-btn" data-action="remove-discard" data-index="${i}" aria-label="${cardLabel(card)} を外す">×</button></span>`,
-    )
-    .join("");
-  const palette = PALETTE.map(
-    (card) =>
-      `<button type="button" class="pal small" data-action="add-discard" data-card="${card}">${cardLabel(card)}</button>`,
-  ).join("");
-  return `
-    <details class="panel">
-      <summary><h2>詳細設定</h2><span class="muted">山札の残り ${deckTotal(deck)} 枚</span></summary>
-      <h3>捨て札（分かる範囲で）</h3>
-      <p class="hint">捨てられたカードを入れると、山札から引ける確率に反映します。交換や手札の捨て直しを「反映」すると自動で入ります。</p>
-      <div class="hand">${discarded || '<span class="empty">なし</span>'}</div>
-      <div class="palette">${palette}</div>
-      <h3>公式ページに書かれていないルール</h3>
-      <label class="check"><input type="checkbox" data-action="rule-steal" ${app.rules.stealEndsTurn ? "checked" : ""} /> ジョーカーを奪うとターンが終わる</label>
-      <label class="check"><input type="checkbox" data-action="rule-trade" ${app.rules.allowTradeWithoutPoints ? "checked" : ""} /> 得点が 0 でも交換できる（マイナスになる）</label>
-      <label class="check"><input type="checkbox" data-action="rule-pass" ${app.rules.allowPassWithoutDiscard ? "checked" : ""} /> 置けるカードがないとき、手札を捨てずにパスできる</label>
-      <h3>計算</h3>
-      <label>計算時間 <select data-action="time">
-        ${[500, 1000, 2000, 5000, 10000]
-          .map(
-            (ms) =>
-              `<option value="${ms}" ${ms === app.timeLimitMs ? "selected" : ""}>${ms / 1000} 秒</option>`,
-          )
-          .join("")}
-      </select></label>
-      <p><button type="button" class="ghost danger" data-action="reset">すべてリセット</button></p>
-    </details>`;
-}
+// ---- 左: 最善手 ----
 
 function renderResult(): string {
-  const mover = PLAYER_NAMES[app.turn];
   let body: string;
   if (solveError) {
     body = `<p class="error">${escapeHtml(solveError)}</p>`;
   } else if (boardCards(app).every((c) => c !== null)) {
     const diff = app.scores[0] - app.scores[1];
-    body = `<p>試合終了です。得点差 ${formatSigned(diff)}（${diff > 0 ? "自分の勝ち" : diff < 0 ? "相手の勝ち" : "引き分け"}）</p>`;
+    const verdict = diff > 0 ? "自分の勝ち" : diff < 0 ? "相手の勝ち" : "引き分け";
+    body = `<p>試合終了です。得点差 ${formatSigned(diff)}（${verdict}）</p>`;
   } else if (solving || !result) {
     body = `<p class="muted">計算中…</p>`;
   } else if (result.actions.length === 0) {
@@ -238,148 +299,212 @@ function renderResult(): string {
     const rows = result.actions
       .map((av, i) => {
         const gap = av.value - (best?.value ?? 0);
-        return `<tr class="${i === 0 ? "best" : ""}">
-          <td>${escapeHtml(describeAction(av.action, board))}</td>
-          <td class="num">${formatSigned(av.value)}</td>
-          <td class="num muted">${i === 0 ? "最善" : formatSigned(app.turn === 0 ? gap : -gap)}</td>
-          <td><button type="button" class="ghost small" data-action="apply" data-index="${i}">反映</button></td>
-        </tr>`;
+        return `<li class="move ${i === 0 ? "best" : ""}" data-row="${i}">
+          <span class="move-name">${escapeHtml(describeAction(av.action, board))}</span>
+          <span class="move-ev">${formatSigned(av.value)}</span>
+          <span class="move-gap muted">${i === 0 ? "最善" : formatSigned(app.turn === 0 ? gap : -gap)}</span>
+          <button type="button" class="ghost small" data-action="apply" data-index="${i}">実行</button>
+        </li>`;
       })
       .join("");
+    const short = ([0, 1] as const).filter((id) => app.hands[id].length < app.rules.handSize);
+    const warn =
+      short.length > 0
+        ? `<p class="hint">${short.map((id) => PLAYER_NAMES[id]).join("・")}の手札が ${app.rules.handSize} 枚未満のまま計算しています。</p>`
+        : "";
+    const depth = result.exact
+      ? "試合終了まで読み切りました（厳密な期待値）。"
+      : `${result.depth} ターン先まで読み、その先は評価関数で見積もった近似値です。`;
     body = `
       <div class="best-card">
-        <div class="muted">${mover}の最善手</div>
+        <div class="muted small">${PLAYER_NAMES[app.turn]}の最善手</div>
         <div class="best-action">${escapeHtml(best ? describeAction(best.action, board) : "")}</div>
-        <div>試合終了時の得点差（自分 − 相手）の期待値: <strong>${formatSigned(best?.value ?? 0)}</strong></div>
+        <div class="small">得点差（自分 − 相手）の期待値 <strong>${formatSigned(best?.value ?? 0)}</strong></div>
       </div>
-      <table>
-        <thead><tr><th>行動</th><th class="num">得点差の期待値</th><th class="num">最善との差</th><th></th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
-      <p class="muted small">
-        ${result.exact ? "試合終了まで読み切りました（厳密な期待値）。" : `${result.depth} ターン先まで読み、その先は評価関数で見積もっています（近似値）。`}
-        探索局面 ${result.nodes.toLocaleString()}・${Math.round(result.elapsedMs)} ms
-      </p>
-      <p class="hint">「反映」を押すと盤面と得点を更新し、手番を進めます。引いたカードは手札に追加してください。</p>`;
+      ${warn}
+      <div class="moves-head muted small"><span>行動</span><span>期待値</span><span>差</span><span></span></div>
+      <ol class="moves">${rows}</ol>
+      <p class="muted small">${depth} ${result.nodes.toLocaleString()} 局面・${Math.round(result.elapsedMs)} ms</p>`;
   }
-  const short = ([0, 1] as const).filter((id) => app.hands[id].length < app.rules.handSize);
-  const warn =
-    short.length > 0 && !solveError
-      ? `<p class="hint">${short.map((id) => PLAYER_NAMES[id]).join("・")}の手札が ${app.rules.handSize} 枚未満です。引いたカードを追加すると正確になります。</p>`
-      : "";
-  return `<section class="panel result"><h2>おすすめの行動</h2>${warn}${body}</section>`;
+  return `<aside class="side left"><h2>おすすめの行動</h2>${body}</aside>`;
+}
+
+// ---- 右: 山札・捨て札・設定 ----
+
+function renderDeck(): string {
+  const { deck } = toGameState(app).state;
+  const cards = DECK_ORDER.map((card) => {
+    const n = deck[card] ?? 0;
+    const source: DragSource = { type: "deck", card };
+    const cls = [
+      "card",
+      "deck-card",
+      card === JOKER ? "joker" : "",
+      n === 0 ? "gone" : "",
+      sameSource(selected, source) ? "selected" : "",
+    ].join(" ");
+    const src = n > 0 ? `data-src="${encode(source)}"` : "";
+    return `<div class="${cls}" ${src} title="${cardLabel(card)}: 残り ${n} 枚">${cardFace(card)}<span class="count">${n}</span></div>`;
+  }).join("");
+  const discarded = app.discarded.length
+    ? app.discarded
+        .map(
+          (c) =>
+            `<span class="mini ${c === JOKER ? "joker" : ""}">${c === JOKER ? "Jo" : cardLabel(c)}</span>`,
+        )
+        .join("")
+    : '<span class="muted small">なし</span>';
+  const popButton = app.discarded.length
+    ? '<button type="button" class="ghost small" data-action="pop-discard">最後を山札へ戻す</button>'
+    : "";
+  const times = [500, 1000, 2000, 5000, 10000]
+    .map(
+      (ms) =>
+        `<option value="${ms}" ${ms === app.timeLimitMs ? "selected" : ""}>${ms / 1000} 秒</option>`,
+    )
+    .join("");
+  return `
+    <aside class="side right">
+      <div class="deck-zone" data-drop="${encode({ type: "deck" })}">
+        <h2>山札 <span class="muted small">残り ${deckTotal(deck)} 枚</span></h2>
+        <p class="hint">手札や盤面（初期の 1 枚）へドラッグ。間違えたカードはここへ戻せます。</p>
+        <div class="deck">${cards}</div>
+      </div>
+      <div class="discard-pile" data-drop="${encode({ type: "discard" })}">
+        <h3>捨て札 <span class="muted small">${app.discarded.length} 枚</span></h3>
+        <div class="minis">${discarded}</div>
+        ${popButton}
+      </div>
+      <details class="settings">
+        <summary>設定</summary>
+        <h3>公式ページに書かれていないルール</h3>
+        <label class="check"><input type="checkbox" data-action="rule-steal" ${app.rules.stealEndsTurn ? "checked" : ""} /> ジョーカーを奪うとターンが終わる</label>
+        <label class="check"><input type="checkbox" data-action="rule-trade" ${app.rules.allowTradeWithoutPoints ? "checked" : ""} /> 得点が 0 でも交換できる</label>
+        <label class="check"><input type="checkbox" data-action="rule-pass" ${app.rules.allowPassWithoutDiscard ? "checked" : ""} /> 置けないとき捨てずにパスできる</label>
+        <h3>計算時間</h3>
+        <select data-action="time">${times}</select>
+        <p><button type="button" class="ghost danger" data-action="reset">新しい試合を始める</button></p>
+      </details>
+    </aside>`;
 }
 
 function render(): void {
-  if (!root) return;
   const focused = document.activeElement as HTMLElement | null;
-  const focusKey = focused?.dataset.action
-    ? `${focused.dataset.action}:${focused.dataset.player ?? ""}`
+  const focusSel = focused?.dataset.action
+    ? `[data-action="${focused.dataset.action}"]${focused.dataset.player ? `[data-player="${focused.dataset.player}"]` : ""}`
     : null;
-  const detailsOpen = root.querySelector("details")?.open ?? false;
+  const settingsOpen = root.querySelector("details")?.open ?? false;
   root.innerHTML = `
-    <header>
+    <header class="top">
       <h1>ポルタウ ソルバー</h1>
-      <p class="muted">盤面と両者の手札を入力すると、期待値が最も高い行動を計算します。</p>
+      <p class="muted small">山札から手札・盤面へカードをドラッグして試合を進めると、手番ごとに期待値の高い行動を計算します。タップで選んでから置き場所をタップしても動かせます。</p>
     </header>
-    <main>
-      ${renderBoard()}
-      <div class="players">${renderPlayer(1)}${renderPlayer(0)}</div>
+    <div class="layout">
       ${renderResult()}
-      ${renderSettings()}
-    </main>`;
-  if (detailsOpen) root.querySelector("details")?.setAttribute("open", "");
-  if (focusKey) {
-    const [action, player] = focusKey.split(":");
-    const sel = `[data-action="${action}"]${player ? `[data-player="${player}"]` : ""}`;
-    root.querySelector<HTMLElement>(sel)?.focus();
-  }
+      ${renderTable()}
+      ${renderDeck()}
+    </div>`;
+  if (settingsOpen) root.querySelector("details")?.setAttribute("open", "");
+  if (focusSel) root.querySelector<HTMLElement>(focusSel)?.focus();
+  markTargets(root, selected, canDrop);
 }
 
-function num(el: HTMLElement, key: string): number {
-  return Number(el.dataset[key]);
+// ---- 操作 ----
+
+setupDnd({
+  root,
+  canDrop,
+  onDrop: drop,
+  onReject: (source, target) => {
+    const r = moveCard(app, source, target);
+    if (!r.ok) showError(r.error);
+  },
+  onSelect: (source) => {
+    selected = source;
+    status = null;
+    render();
+  },
+  getSelected: () => selected,
+});
+
+/** 行動の一覧にマウスを乗せたとき、使うカードと置き場所を光らせる。 */
+function highlight(action: Action | undefined): void {
+  for (const el of root.querySelectorAll(".hl")) el.classList.remove("hl");
+  if (!action) return;
+  const keys: string[] = [];
+  if ("card" in action) keys.push(`hand-${app.turn}-${action.card}`);
+  if ("slot" in action) keys.push(`slot-${action.slot}`);
+  if (action.kind === "trade") keys.push("discard");
+  for (const k of keys) root.querySelector(`[data-hl="${k}"]`)?.classList.add("hl");
+}
+
+root.addEventListener("mouseover", (event) => {
+  const row = (event.target as HTMLElement).closest<HTMLElement>("[data-row]");
+  highlight(row ? result?.actions[Number(row.dataset.row)]?.action : undefined);
+});
+
+function runAction(action: Action): void {
+  const found = legalActions(toGameState(app).state, app.rules).find(
+    (x) => JSON.stringify(x) === JSON.stringify(action),
+  );
+  if (!found) {
+    showError("いまは取れない行動です");
+    return;
+  }
+  const message = found.kind === "trade" ? "山札から 1 枚引いて手札に加えてください" : undefined;
+  update(applyToApp(app, found), message);
 }
 
 root.addEventListener("click", (event) => {
-  const el = (event.target as HTMLElement).closest<HTMLElement>("[data-action]");
-  if (!el || el instanceof HTMLInputElement || el instanceof HTMLSelectElement) return;
-  const next = structuredClone(app);
+  const el = (event.target as HTMLElement).closest<HTMLElement>("button[data-action]");
+  if (!el) return;
   switch (el.dataset.action) {
-    case "cycle-slot": {
-      const slot = num(el, "slot");
-      const order: SlotInput[] = ["empty", "card", "joker"];
-      const cur = order.indexOf(next.board[slot] ?? "empty");
-      next.board[slot] = order[(cur + 1) % order.length] ?? "empty";
-      break;
-    }
-    case "clear-board":
-      next.board = initialAppState().board;
-      break;
-    case "add-card": {
-      const id = num(el, "player") as PlayerId;
-      if (next.hands[id].length < next.rules.handSize) next.hands[id].push(num(el, "card"));
-      break;
-    }
-    case "remove-card": {
-      const id = num(el, "player") as PlayerId;
-      const [card] = next.hands[id].splice(num(el, "index"), 1);
-      if (id === next.turn && card !== undefined) {
-        const fi = next.fresh.indexOf(card);
-        if (
-          fi >= 0 &&
-          next.hands[id].filter((c) => c === card).length <
-            next.fresh.filter((c) => c === card).length
-        )
-          next.fresh.splice(fi, 1);
-      }
-      break;
-    }
-    case "set-turn":
-      next.turn = num(el, "player") as PlayerId;
-      next.fresh = [];
-      break;
-    case "add-discard":
-      next.discarded.push(num(el, "card"));
-      break;
-    case "remove-discard":
-      next.discarded.splice(num(el, "index"), 1);
-      break;
     case "apply": {
-      const av = result?.actions[num(el, "index")];
-      if (!av) return;
-      const applied = applyToApp(app, av.action);
-      // 交換で引くカードは、次に追加したものを「このターンに引いたカード」として扱う
-      pendingFresh = av.action.kind === "trade" ? pendingFresh + 1 : 0;
-      update(applied);
-      return;
+      const av = result?.actions[Number(el.dataset.index)];
+      if (av) runAction(av.action);
+      break;
+    }
+    case "discard-hand":
+      runAction({ kind: "discardHand" });
+      break;
+    case "pass":
+      runAction({ kind: "pass" });
+      break;
+    case "undo":
+      undo();
+      break;
+    case "set-turn": {
+      const next = structuredClone(app);
+      next.turn = Number(el.dataset.player) as PlayerId;
+      next.fresh = [];
+      next.pendingFresh = 0;
+      update(next);
+      break;
+    }
+    case "pop-discard": {
+      const next = structuredClone(app);
+      next.discarded.pop();
+      update(next, "捨て札の最後の 1 枚を山札に戻しました");
+      break;
     }
     case "reset":
-      if (!window.confirm("入力をすべて消しますか？")) return;
-      update(initialAppState());
-      return;
-    default:
-      return;
+      if (window.confirm("盤面・手札・得点を消して新しい試合を始めますか？（設定は残ります）")) {
+        update({ ...initialAppState(), rules: app.rules, timeLimitMs: app.timeLimitMs });
+      }
+      break;
   }
-  if (el.dataset.action === "add-card" && pendingFresh > 0 && num(el, "player") === next.turn) {
-    next.fresh.push(num(el, "card"));
-    pendingFresh--;
-  }
-  if (el.dataset.action === "set-turn") pendingFresh = 0;
-  update(next);
 });
 
 root.addEventListener("change", (event) => {
   const el = event.target as HTMLInputElement | HTMLSelectElement;
   const next = structuredClone(app);
+  const player = Number(el.dataset.player) as PlayerId;
   switch (el.dataset.action) {
     case "score":
-      next.scores[num(el, "player") as PlayerId] = Math.trunc(Number(el.value) || 0);
+      next.scores[player] = Math.trunc(Number(el.value) || 0);
       break;
     case "trades":
-      next.trades[num(el, "player") as PlayerId] = Math.min(
-        4,
-        Math.max(0, Math.trunc(Number(el.value) || 0)),
-      );
+      next.trades[player] = Math.min(4, Math.max(0, Math.trunc(Number(el.value) || 0)));
       break;
     case "rule-steal":
       next.rules.stealEndsTurn = (el as HTMLInputElement).checked;
@@ -397,6 +522,14 @@ root.addEventListener("change", (event) => {
       return;
   }
   update(next);
+});
+
+window.addEventListener("keydown", (event) => {
+  if ((event.target as HTMLElement).closest("input, select")) return;
+  if ((event.ctrlKey || event.metaKey) && event.key === "z") {
+    event.preventDefault();
+    undo();
+  }
 });
 
 render();
