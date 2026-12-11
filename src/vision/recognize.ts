@@ -1,15 +1,11 @@
 import { type Frame, findCardBlobs, type Rect } from "./detect.ts";
-import { extractGlyph, type GlyphFeature, glyphDistance } from "./glyph.ts";
+import { extractGlyph, type GlyphPatch, type GlyphTemplate, matchGlyph } from "./glyph.ts";
+
+export type { GlyphPatch, GlyphTemplate } from "./glyph.ts";
 
 /** カード（0 = ジョーカー、1〜13 = A〜K）。game/types.ts と同じ表し方。 */
 type Card = number;
 type PlayerId = 0 | 1;
-
-/** 認識に使う見本。同じランクに見本が複数あってよい。 */
-export interface GlyphTemplate {
-  card: Card;
-  feature: GlyphFeature;
-}
 
 /**
  * 画面の配置（1920×1080 のときの座標を幅・高さで割った値）。
@@ -36,16 +32,26 @@ const LAYOUT = {
 };
 
 /** 見本との距離がこれより大きければ「分からない」とする。 */
-const MATCH_THRESHOLD = 0.32;
+const MATCH_THRESHOLD = 0.42;
+/**
+ * 距離がこれより大きいときは、2 番目に近いランクとの差が MIN_MARGIN 以上なければ「分からない」とする。
+ * 見本は公式画像から作っていて画面の写りとは少し違うので、似た形（Q と 2、K と 10 など）を
+ * 取り違えるより、聞いて覚えるほうを選ぶ。
+ */
+const CONFIDENT_DISTANCE = 0.2;
+const MIN_MARGIN = 0.06;
 
 export interface CardReading {
   rect: Rect;
   /** 隅の文字の位置。見つからなければ null。 */
   glyphBox: Rect | null;
-  feature: GlyphFeature | null;
+  /** 隅の文字のまわりの切り出し（「覚える」で見本にする）。文字が見つからなければ null。 */
+  patch: GlyphPatch | null;
   /** 認識したカード。分からなければ null。 */
   card: Card | null;
   distance: number;
+  /** 2 番目に近いランクの見本との距離の差。小さいほど紛らわしい。 */
+  margin: number;
 }
 
 export interface Observation {
@@ -58,26 +64,22 @@ export interface Observation {
 }
 
 export function classify(
-  feature: GlyphFeature | null,
+  patch: GlyphPatch | null,
   templates: readonly GlyphTemplate[],
-): { card: Card | null; distance: number } {
-  if (!feature) return { card: null, distance: Number.POSITIVE_INFINITY };
-  let best: GlyphTemplate | null = null;
-  let bestD = Number.POSITIVE_INFINITY;
-  for (const t of templates) {
-    const d = glyphDistance(feature, t.feature);
-    if (d < bestD) {
-      bestD = d;
-      best = t;
-    }
-  }
-  return { card: best && bestD <= MATCH_THRESHOLD ? best.card : null, distance: bestD };
+): { card: Card | null; distance: number; margin: number } {
+  if (!patch) return { card: null, distance: Number.POSITIVE_INFINITY, margin: 0 };
+  const { template, distance, margin } = matchGlyph(patch, templates);
+  const ok =
+    template !== null &&
+    distance <= MATCH_THRESHOLD &&
+    (distance <= CONFIDENT_DISTANCE || margin >= MIN_MARGIN);
+  return { card: ok ? template.card : null, distance, margin };
 }
 
 function read(frame: Frame, rect: Rect, templates: readonly GlyphTemplate[]): CardReading {
   const g = extractGlyph(frame, rect);
-  const { card, distance } = classify(g?.feature ?? null, templates);
-  return { rect, glyphBox: g?.box ?? null, feature: g?.feature ?? null, card, distance };
+  const { card, distance, margin } = classify(g?.patch ?? null, templates);
+  return { rect, glyphBox: g?.box ?? null, patch: g?.patch ?? null, card, distance, margin };
 }
 
 /** 重なって 1 つの塊になった手札を、1 枚の縦横比から枚数を見積もって等分する。 */

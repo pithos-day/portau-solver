@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# 公式のカード画像（pnpm cards で取ってくる。Digital Extremes の画像なのでリポジトリには入れない）
+assets/cards/
