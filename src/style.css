@@ -162,7 +162,7 @@ button:disabled {
 
 .layout {
   display: grid;
-  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr) minmax(200px, 250px);
+  grid-template-columns: 300px minmax(0, 1fr) 240px;
   gap: 16px;
   align-items: start;
 }
@@ -397,6 +397,62 @@ button:disabled {
 
 /* ---- 左: 行動の一覧 ---- */
 
+.side.left h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.result-body {
+  min-height: 12rem;
+  transition:
+    opacity 0.15s,
+    filter 0.15s;
+}
+
+/* 再計算中は前の結果を残したままグレーアウトする */
+.loading .result-body {
+  opacity: 0.4;
+  filter: grayscale(1);
+  pointer-events: none;
+}
+
+.loading-label {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spinner,
+.loading-label {
+  visibility: hidden;
+}
+
+.loading .spinner,
+.loading .loading-label {
+  visibility: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2.4s;
+  }
+}
+
 .best-card {
   background: var(--accent-soft);
   border-radius: 10px;
@@ -548,7 +604,7 @@ button:disabled {
 
 @media (max-width: 1100px) {
   .layout {
-    grid-template-columns: minmax(0, 1fr) minmax(200px, 240px);
+    grid-template-columns: minmax(0, 1fr) 240px;
   }
 
   .table {

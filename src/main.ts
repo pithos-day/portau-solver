@@ -49,8 +49,10 @@ let app = loadState();
 const history: AppState[] = [];
 let selected: DragSource | null = null;
 let status: { text: string; error: boolean } | null = null;
+/** いまの局面の計算結果。再計算が始まると null に戻す。 */
 let result: SolveResult | null = null;
-let solving = false;
+/** 最後に表示した結果と、そのときの局面。再計算中はこれをグレーアウトして出しておく。 */
+let shown: { result: SolveResult; app: AppState } | null = null;
 let solveError = "";
 let worker: Worker | null = null;
 let requestId = 0;
@@ -61,9 +63,8 @@ if (!rootEl) throw new Error("#app がない");
 const root: HTMLDivElement = rootEl;
 
 function resetSolve(): void {
-  // 古い結果の「実行」を押せないよう、再計算が終わるまで結果を消しておく
+  // 古い結果の「実行」を押せないよう、再計算が終わるまで result を外す（表示は shown で残す）
   result = null;
-  solving = true;
   solveError = "";
   scheduleSolve();
 }
@@ -114,19 +115,21 @@ function startSolve(): void {
     solveError = `${PLAYER_NAMES[state.turn]}の手札を山札から入れてください。`;
   }
   if (solveError || finished) {
-    solving = false;
     render();
     return;
   }
-  solving = true;
   const w = new Worker(new URL("./solver/worker.ts", import.meta.url), { type: "module" });
   worker = w;
   const id = ++requestId;
+  const requestedApp = app;
   w.onmessage = (event: MessageEvent<SolveResponse>) => {
     if (event.data.id !== requestId) return;
-    solving = false;
-    if (event.data.ok) result = event.data.result;
-    else solveError = event.data.error;
+    if (event.data.ok) {
+      result = event.data.result;
+      shown = { result, app: requestedApp };
+    } else {
+      solveError = event.data.error;
+    }
     w.terminate();
     if (worker === w) worker = null;
     render();
@@ -281,19 +284,10 @@ function renderTable(): string {
 
 // ---- 左: 最善手 ----
 
-function renderResult(): string {
-  let body: string;
-  if (solveError) {
-    body = `<p class="error">${escapeHtml(solveError)}</p>`;
-  } else if (boardCards(app).every((c) => c !== null)) {
-    const diff = app.scores[0] - app.scores[1];
-    const verdict = diff > 0 ? "自分の勝ち" : diff < 0 ? "相手の勝ち" : "引き分け";
-    body = `<p>試合終了です。得点差 ${formatSigned(diff)}（${verdict}）</p>`;
-  } else if (solving || !result) {
-    body = `<p class="muted">計算中…</p>`;
-  } else if (result.actions.length === 0) {
-    body = `<p class="muted">取れる行動がありません。</p>`;
-  } else {
+/** 計算結果の一覧。live でなければ（再計算中の古い結果）操作できないようにする。 */
+function renderMoves(result: SolveResult, app: AppState, live: boolean): string {
+  if (result.actions.length === 0) return `<p class="muted">取れる行動がありません。</p>`;
+  {
     const board = boardCards(app);
     const best = result.actions[0];
     const rows = result.actions
@@ -303,7 +297,7 @@ function renderResult(): string {
           <span class="move-name">${escapeHtml(describeAction(av.action, board))}</span>
           <span class="move-ev">${formatSigned(av.value)}</span>
           <span class="move-gap muted">${i === 0 ? "最善" : formatSigned(app.turn === 0 ? gap : -gap)}</span>
-          <button type="button" class="ghost small" data-action="apply" data-index="${i}">実行</button>
+          <button type="button" class="ghost small" data-action="apply" data-index="${i}" ${live ? "" : "disabled"}>実行</button>
         </li>`;
       })
       .join("");
@@ -315,7 +309,7 @@ function renderResult(): string {
     const depth = result.exact
       ? "試合終了まで読み切りました（厳密な期待値）。"
       : `${result.depth} ターン先まで読み、その先は評価関数で見積もった近似値です。`;
-    body = `
+    return `
       <div class="best-card">
         <div class="muted small">${PLAYER_NAMES[app.turn]}の最善手</div>
         <div class="best-action">${escapeHtml(best ? describeAction(best.action, board) : "")}</div>
@@ -326,7 +320,30 @@ function renderResult(): string {
       <ol class="moves">${rows}</ol>
       <p class="muted small">${depth} ${result.nodes.toLocaleString()} 局面・${Math.round(result.elapsedMs)} ms</p>`;
   }
-  return `<aside class="side left"><h2>おすすめの行動</h2>${body}</aside>`;
+}
+
+function renderResult(): string {
+  let body: string;
+  let loading = false;
+  if (solveError) {
+    body = `<p class="error">${escapeHtml(solveError)}</p>`;
+  } else if (boardCards(app).every((c) => c !== null)) {
+    const diff = app.scores[0] - app.scores[1];
+    const verdict = diff > 0 ? "自分の勝ち" : diff < 0 ? "相手の勝ち" : "引き分け";
+    body = `<p>試合終了です。得点差 ${formatSigned(diff)}（${verdict}）</p>`;
+  } else if (result) {
+    body = renderMoves(result, app, true);
+  } else {
+    loading = true;
+    body = shown
+      ? renderMoves(shown.result, shown.app, false)
+      : `<p class="muted">盤面と手札を入れると計算します。</p>`;
+  }
+  return `
+    <aside class="side left ${loading ? "loading" : ""}" aria-busy="${loading}">
+      <h2>おすすめの行動 <span class="spinner" aria-hidden="true"></span><span class="loading-label small">計算中…</span></h2>
+      <div class="result-body">${body}</div>
+    </aside>`;
 }
 
 // ---- 右: 山札・捨て札・設定 ----
