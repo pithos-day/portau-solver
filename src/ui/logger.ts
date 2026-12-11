@@ -20,6 +20,17 @@ export function logEvent(type: string, data: unknown): void {
   );
 }
 
+/** 終わった試合の記録を logs/games/<id>.json に保存する。 */
+export function logGame(record: { id: string }): void {
+  if (!enabled) return;
+  fetch(`/__game?session=${session}&name=${encodeURIComponent(record.id)}`, {
+    method: "POST",
+    body: JSON.stringify(record, null, 2),
+  }).catch(() => {
+    enabled = false;
+  });
+}
+
 /** 画面のスクリーンショットを保存し、ログに書くファイル名を返す。 */
 export function logFrame(canvas: HTMLCanvasElement, reason: string): string | null {
   if (!enabled || canvas.width === 0) return null;

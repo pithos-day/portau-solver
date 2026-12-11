@@ -16,7 +16,8 @@ import {
 } from "./ui/appState";
 import { encode, markTargets, sameSource, setupDnd } from "./ui/dnd";
 import { describeAction, formatSigned } from "./ui/format";
-import { logEvent } from "./ui/logger";
+import { type GameRecord, GameRecorder } from "./ui/gameRecord";
+import { logEvent, logGame } from "./ui/logger";
 import { VisionController } from "./ui/vision";
 
 const STORAGE_KEY = "portau-solver:state";
@@ -60,6 +61,26 @@ let worker: Worker | null = null;
 let requestId = 0;
 let timer: number | undefined;
 
+const RECORD_KEY = "portau-solver:record";
+function loadRecord(): GameRecord | null {
+  try {
+    const raw = localStorage.getItem(RECORD_KEY);
+    return raw ? (JSON.parse(raw) as GameRecord) : null;
+  } catch {
+    return null;
+  }
+}
+function saveRecord(): void {
+  try {
+    localStorage.setItem(RECORD_KEY, JSON.stringify(recorder.current));
+  } catch {
+    // 保存できなくても記録は続ける
+  }
+}
+const recorder = new GameRecorder(loadRecord());
+/** 元に戻すときに記録も戻せるよう、history と同じ長さで記録を残す。 */
+const recordHistory: string[] = [];
+
 const rootEl = document.querySelector<HTMLDivElement>("#app");
 if (!rootEl) throw new Error("#app がない");
 const root: HTMLDivElement = rootEl;
@@ -74,10 +95,29 @@ function resetSolve(): void {
 function update(next: AppState, message?: string): void {
   if (next === app) return;
   history.push(app);
-  if (history.length > HISTORY_LIMIT) history.shift();
+  recordHistory.push(JSON.stringify(recorder.current));
+  if (history.length > HISTORY_LIMIT) {
+    history.shift();
+    recordHistory.shift();
+  }
+  // result はまだ前の局面の計算結果なので、それを推奨手として記録する
+  const finished = recorder.onChange(app, next, result);
+  saveRecord();
   app = next;
   selected = null;
   status = message ? { text: message, error: false } : null;
+  if (finished) {
+    logGame(finished);
+    logEvent("game-end", {
+      id: finished.id,
+      result: finished.result,
+      moves: finished.moves.length,
+    });
+    status = {
+      text: `${message ? `${message} / ` : ""}試合が終わりました。記録を保存しました`,
+      error: false,
+    };
+  }
   logEvent("state", { message: message ?? null, app });
   saveState(app);
   resetSolve();
@@ -87,6 +127,9 @@ function update(next: AppState, message?: string): void {
 function undo(): void {
   const prev = history.pop();
   if (!prev) return;
+  const savedRecord = recordHistory.pop();
+  recorder.restore(savedRecord ? (JSON.parse(savedRecord) as GameRecord | null) : null);
+  saveRecord();
   app = prev;
   selected = null;
   status = { text: "1 つ前の状態に戻しました", error: false };
@@ -335,6 +378,19 @@ function renderMoves(result: SolveResult, app: AppState, live: boolean): string 
   }
 }
 
+/** 試合の記録から、推奨どおりに指せたかをまとめる。 */
+function renderGameSummary(): string {
+  const r = recorder.current?.result;
+  if (!r) return "";
+  const rows = ([0, 1] as const)
+    .map(
+      (id) =>
+        `<li>${PLAYER_NAMES[id]}: 推奨どおり ${r.followed[id]} / ${r.recommended[id]} 手・期待値の損失 ${r.totalLoss[id].toFixed(2)}</li>`,
+    )
+    .join("");
+  return `<ul class="small summary">${rows}</ul><p class="hint">手順と結果は logs/games/ に保存しました。</p>`;
+}
+
 function renderResult(): string {
   let body: string;
   let loading = false;
@@ -343,7 +399,7 @@ function renderResult(): string {
   } else if (boardCards(app).every((c) => c !== null)) {
     const diff = app.scores[0] - app.scores[1];
     const verdict = diff > 0 ? "自分の勝ち" : diff < 0 ? "相手の勝ち" : "引き分け";
-    body = `<p>試合終了です。得点差 ${formatSigned(diff)}（${verdict}）</p>`;
+    body = `<p>試合終了です。得点差 ${formatSigned(diff)}（${verdict}）</p>${renderGameSummary()}`;
   } else if (result) {
     body = renderMoves(result, app, true);
   } else {

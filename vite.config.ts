@@ -22,6 +22,7 @@ function safe(name: string): string {
 /**
  * 手元で動かしているときだけ、ブラウザから送られたログを logs/ に保存する。
  * - POST /__log?session=…        1 行の JSON を logs/<session>.jsonl に追記
+ * - POST /__game?name=…           終わった試合の記録を logs/games/<name>.json に保存
  * - POST /__frame?session=…&name=… 画面のスクリーンショット（JPEG）を logs/<session>/<name>.jpg に保存
  */
 function localLog(): Plugin {
@@ -34,6 +35,12 @@ function localLog(): Plugin {
       mkdirSync(join(LOG_DIR, session), { recursive: true });
       if (url.pathname === "/__log") {
         appendFileSync(join(LOG_DIR, `${session}.jsonl`), `${body.toString("utf8").trim()}\n`);
+      } else if (url.pathname === "/__game") {
+        mkdirSync(join(LOG_DIR, "games"), { recursive: true });
+        writeFileSync(
+          join(LOG_DIR, "games", `${safe(url.searchParams.get("name") ?? "game")}.json`),
+          body,
+        );
       } else if (url.pathname === "/__frame") {
         writeFileSync(
           join(LOG_DIR, session, `${safe(url.searchParams.get("name") ?? "frame")}.jpg`),
