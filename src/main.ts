@@ -16,6 +16,7 @@ import {
 } from "./ui/appState";
 import { encode, markTargets, sameSource, setupDnd } from "./ui/dnd";
 import { describeAction, formatSigned } from "./ui/format";
+import { logEvent } from "./ui/logger";
 import { VisionController } from "./ui/vision";
 
 const STORAGE_KEY = "portau-solver:state";
@@ -77,6 +78,7 @@ function update(next: AppState, message?: string): void {
   app = next;
   selected = null;
   status = message ? { text: message, error: false } : null;
+  logEvent("state", { message: message ?? null, app });
   saveState(app);
   resetSolve();
   render();
@@ -88,6 +90,7 @@ function undo(): void {
   app = prev;
   selected = null;
   status = { text: "1 つ前の状態に戻しました", error: false };
+  logEvent("undo", { app });
   saveState(app);
   resetSolve();
   render();
@@ -95,6 +98,7 @@ function undo(): void {
 
 function showError(text: string): void {
   status = { text, error: true };
+  logEvent("error", { text });
   render();
 }
 
@@ -128,6 +132,14 @@ function startSolve(): void {
     if (event.data.ok) {
       result = event.data.result;
       shown = { result, app: requestedApp };
+      logEvent("solve", {
+        app: requestedApp,
+        depth: result.depth,
+        exact: result.exact,
+        nodes: result.nodes,
+        ms: Math.round(result.elapsedMs),
+        actions: result.actions.slice(0, 8),
+      });
     } else {
       solveError = event.data.error;
     }

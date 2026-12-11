@@ -11,6 +11,7 @@ import {
 } from "../vision/recognize";
 import { type SeenState, syncSeen } from "../vision/sync";
 import type { AppState } from "./appState";
+import { logEvent, logFrame } from "./logger";
 
 const TEMPLATE_KEY = "portau-solver:templates";
 const AUTO_KEY = "portau-solver:vision-auto";
@@ -18,6 +19,20 @@ const AUTO_KEY = "portau-solver:vision-auto";
 const STABLE_FRAMES = 3;
 const INTERVAL_MS = 400;
 const LEARN_CARDS: Card[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, JOKER];
+
+/** ログ用に、読み取ったカードと見本との距離をまとめる。 */
+function summarize(obs: Observation) {
+  const one = (r: CardReading) => ({
+    card: r.card,
+    distance: Math.round(r.distance * 1000) / 1000,
+    rect: r.rect,
+  });
+  return {
+    board: obs.board.map((r) => (r ? one(r) : null)),
+    hands: [obs.hands[0].map(one), obs.hands[1].map(one)],
+    turn: obs.turn,
+  };
+}
 
 /** 画面の読み取りは手元で動かしているときだけ使える。 */
 function visionAvailable(): boolean {
@@ -75,6 +90,8 @@ export class VisionController {
   private stableCount = 0;
   private appliedKey = "";
   private status = "";
+  private unknownLogKey = "";
+  private unknownLoggedAt = 0;
   private root: HTMLElement | null = null;
   private readonly host: VisionHost;
 
@@ -258,6 +275,7 @@ export class VisionController {
     for (const track of this.stream.getVideoTracks())
       track.addEventListener("ended", () => this.stop());
     this.status = "読み取り中…";
+    logEvent("vision-start", { width: video.videoWidth, height: video.videoHeight });
     this.pendingKey = "";
     this.stableCount = 0;
     this.timer = window.setInterval(() => this.tick(), INTERVAL_MS);
@@ -270,6 +288,7 @@ export class VisionController {
     this.stream = null;
     this.video = null;
     this.status = "共有を止めました";
+    logEvent("vision-stop", {});
     this.refreshAll();
   }
 
@@ -313,6 +332,7 @@ export class VisionController {
     const obs = recognize(frame as Frame, this.templates);
     this.obs = obs;
     this.unknowns = this.collectUnknowns(obs);
+    this.logUnknowns(obs);
     const seen = this.toSeen(obs);
     if (!seen) {
       this.status =
@@ -344,9 +364,35 @@ export class VisionController {
     this.refresh();
   }
 
+  /** 読み取れないカードが出たら、画面ごと保存する（同じ状態は 10 秒に 1 回まで）。 */
+  private logUnknowns(obs: Observation): void {
+    if (this.unknowns.length === 0) return;
+    const key = this.unknowns.map((u) => u.where).join(",");
+    const now = Date.now();
+    if (key === this.unknownLogKey && now - this.unknownLoggedAt < 10_000) return;
+    this.unknownLogKey = key;
+    this.unknownLoggedAt = now;
+    logEvent("vision-unknown", {
+      frame: logFrame(this.canvas, "unknown"),
+      unknowns: this.unknowns.map((u) => ({
+        where: u.where,
+        rect: u.reading.rect,
+        glyph: u.reading.glyphBox,
+        distance: u.reading.distance,
+      })),
+      readings: summarize(obs),
+    });
+  }
+
   private applySeen(seen: SeenState, key: string): void {
     this.appliedKey = key;
     const { app, events } = syncSeen(this.host.getApp(), seen);
+    logEvent("vision-sync", {
+      frame: logFrame(this.canvas, "sync"),
+      seen,
+      events,
+      readings: this.obs ? summarize(this.obs) : null,
+    });
     this.status = events.length > 0 ? `反映: ${events.join(" / ")}` : "変化なし";
     if (events.length > 0) this.host.apply(app, `画面から: ${events.join(" / ")}`);
   }
@@ -406,6 +452,7 @@ export class VisionController {
       return;
     }
     this.learned.push({ card, feature: u.reading.feature });
+    logEvent("vision-learn", { card, where: u.where, feature: u.reading.feature });
     saveLearned(this.learned);
     // 同じ形の別のカードもまとめて読めるようになることがある
     const check = classify(u.reading.feature, this.templates);
