@@ -332,7 +332,7 @@ const EDGE_SLOPE_STEP = 0.02;
 const EDGE_NEAR = 2;
 
 /**
- * インクが黒っぽいか（ジョーカー）。赤と青緑はどのランクにもあるので、色はこれだけを見る。
+ * 見本のインクが黒っぽいか（ジョーカー）。赤と青緑はどのランクにもあるので、色はこれだけを見る。
  * ゲームの画面では黒も青みがかって写り、赤は紫寄りにくすむので、「赤みがなく、鮮やかさが低い」で見分ける。
  */
 function isDarkInk(color: readonly number[]): boolean {
@@ -342,6 +342,32 @@ function isDarkInk(color: readonly number[]): boolean {
   return max === 0 || (max - Math.min(r, g, b)) / max < DARK_SATURATION;
 }
 const DARK_SATURATION = 0.6;
+
+/**
+ * 色の食い違いの罰。インクが鮮やかなほど色付きの見本に、くすんでいるほどジョーカーの見本に近いとみる。
+ * 画面共有では、映像の色の間引き（4:2:0）や縮小、HDR の色あせで細い線の色がくすむ。青緑の文字の
+ * 鮮やかさは、きれいな画面でも 0.64 前後と黒（0.6 未満）との境目に近い。黒か色付きかを 2 値で決めて
+ * 大きな罰を足すと、くすんだ青緑の 2 や 4 がジョーカーと読まれてしまうので、境目の前後でなだらかに
+ * 変わる小さな罰にして、形の違いで決まるようにしている。
+ */
+function colorPenalty(color: readonly number[], dark: boolean): number {
+  const [r = 0, g = 0, b = 0] = color;
+  const max = Math.max(r, g, b);
+  const saturation = max === 0 ? 0 : (max - Math.min(r, g, b)) / max;
+  const colorful =
+    r > b
+      ? 1
+      : Math.min(
+          1,
+          Math.max(0, (saturation - DULL_SATURATION) / (VIVID_SATURATION - DULL_SATURATION)),
+        );
+  return COLOR_PENALTY * (dark ? colorful : 1 - colorful);
+}
+const COLOR_PENALTY = 0.15;
+/** これ以下の鮮やかさは黒（ジョーカー）とみる。 */
+const DULL_SATURATION = 0.45;
+/** これ以上の鮮やかさは色付きとみる。 */
+const VIVID_SATURATION = 0.65;
 
 const CELLS = GRID_W * GRID_H;
 
@@ -491,7 +517,6 @@ export function matchGlyph(
 ): { template: GlyphTemplate | null; distance: number; margin: number } {
   if (templates.length === 0)
     return { template: null, distance: Number.POSITIVE_INFINITY, margin: 0 };
-  const dark = isDarkInk(patch.color);
   const grid = new Float32Array(CELLS);
   const b = patch.box;
   const cache = new Map<string, Candidate | null>();
@@ -516,7 +541,7 @@ export function matchGlyph(
     for (let k = 0; k < CELLS; k++) dot += (c.map[k] as number) * (m[k] as number);
     const ratio = Math.log(c.aspect / t.aspect);
     const aspect = Math.max(0, ratio - Math.log(ASPECT_MAX), Math.log(ASPECT_MIN) - ratio);
-    return 1 - dot + 0.5 * aspect + (dark === t.dark ? 0 : 0.5);
+    return 1 - dot + 0.5 * aspect + colorPenalty(patch.color, t.dark);
   };
 
   // 粗く探す：幅はそのまま、ずらしなしで、高さと傾きの組み合わせすべて

@@ -69,6 +69,64 @@ describe("recognize（公式画像の見本だけ）", () => {
   });
 });
 
+/**
+ * 画面共有で写る画面をまねる。色を 2 割抜き（HDR の色あせなど）、色だけ 2×2 画素ごとに間引く
+ * （映像の 4:2:0）。どちらも細い線の色をくすませる。
+ */
+function likeScreenShare(frame: PNG): PNG {
+  const { width: w, height: h, data: src } = frame;
+  const out = new PNG({ width: w, height: h });
+  const luma = new Float32Array(w * h);
+  const cb = new Float32Array(w * h);
+  const cr = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const [r, g, b] = [0, 1, 2].map((c) => src[i * 4 + c] as number) as [number, number, number];
+    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    luma[i] = y;
+    cb[i] = ((b - y) / 1.8556) * 0.8;
+    cr[i] = ((r - y) / 1.5748) * 0.8;
+  }
+  for (let y0 = 0; y0 < h; y0 += 2) {
+    for (let x0 = 0; x0 < w; x0 += 2) {
+      const block = [0, 1, w, w + 1].map((o) => y0 * w + x0 + o).filter((i) => i < w * h);
+      const u = block.reduce((s, i) => s + (cb[i] as number), 0) / block.length;
+      const v = block.reduce((s, i) => s + (cr[i] as number), 0) / block.length;
+      for (const i of block) {
+        const y = luma[i] as number;
+        const r = y + 1.5748 * v;
+        const b = y + 1.8556 * u;
+        const g = (y - 0.2126 * r - 0.0722 * b) / 0.7152;
+        out.data[i * 4] = r;
+        out.data[i * 4 + 1] = g;
+        out.data[i * 4 + 2] = b;
+        out.data[i * 4 + 3] = 255;
+      }
+    }
+  }
+  return out;
+}
+
+describe("recognize（画面共有のように色がくすんだ画面）", () => {
+  const results = fixtures.map((f) => ({
+    ...f,
+    obs: recognize(likeScreenShare(f.frame), official),
+  }));
+
+  // 青緑の 2 や 4 をジョーカーと読んでいた（色を黒か色付きかの 2 値で決めていたため）
+  it.each(results)("$name: 読めたカードは取り違えない", ({ obs, expected }) => {
+    const wrong = pairs(obs, expected).filter((p) => p.read !== null && p.read !== p.want);
+    expect(wrong).toEqual([]);
+  });
+
+  it("全体の 8 割以上のカードを読める", () => {
+    const all = results
+      .flatMap(({ obs, expected }) => pairs(obs, expected))
+      .filter((p) => p.want !== null);
+    const read = all.filter((p) => p.read === p.want).length;
+    expect(read / all.length).toBeGreaterThanOrEqual(0.8);
+  });
+});
+
 describe("recognize（画面で覚えた見本を足す）", () => {
   /** fixture の中で読めなかったカードを、正解のランクで覚えさせた見本。 */
   const learnedFrom = (f: (typeof fixtures)[number]): GlyphTemplate[] => {
