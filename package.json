@@ -13,12 +13,13 @@
   "packageManager": "pnpm@11.8.0",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "vite build",
     "preview": "vite preview",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "prepare": "husky",
-    "knip": "knip"
+    "knip": "knip",
+    "check": "tsc"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
