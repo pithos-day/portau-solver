@@ -506,6 +506,69 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+/* ---- 右: 画面から読み取る ---- */
+
+.vision {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+}
+
+.vision-buttons {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.file-button {
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.vision-preview {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  margin: 6px 0;
+  background: #000;
+}
+
+.vision-preview[hidden] {
+  display: none;
+}
+
+.vision-status {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.learn {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 6px 0;
+}
+
+.learn img {
+  width: 56px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  image-rendering: pixelated;
+}
+
+.learn-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.learn-buttons .pal {
+  min-width: 1.7rem;
+  padding: 1px 3px;
+  font-size: 0.75rem;
+}
+
 /* ---- 右: 山札 ---- */
 
 .deck-zone,

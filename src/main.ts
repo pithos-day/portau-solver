@@ -16,6 +16,7 @@ import {
 } from "./ui/appState";
 import { encode, markTargets, sameSource, setupDnd } from "./ui/dnd";
 import { describeAction, formatSigned } from "./ui/format";
+import { VisionController } from "./ui/vision";
 
 const STORAGE_KEY = "portau-solver:state";
 const PLAYER_NAMES = ["自分", "相手"] as const;
@@ -382,6 +383,7 @@ function renderDeck(): string {
     .join("");
   return `
     <aside class="side right">
+      ${vision.html()}
       <div class="deck-zone" data-drop="${encode({ type: "deck" })}">
         <h2>山札 <span class="muted small">残り ${deckTotal(deck)} 枚</span></h2>
         <p class="hint">手札や盤面（初期の 1 枚）へドラッグ。間違えたカードはここへ戻せます。</p>
@@ -424,9 +426,15 @@ function render(): void {
   if (settingsOpen) root.querySelector("details")?.setAttribute("open", "");
   if (focusSel) root.querySelector<HTMLElement>(focusSel)?.focus();
   markTargets(root, selected, canDrop);
+  vision.afterRender(root);
 }
 
 // ---- 操作 ----
+
+const vision = new VisionController({
+  getApp: () => app,
+  apply: (next, message) => update(next, message),
+});
 
 setupDnd({
   root,
@@ -474,7 +482,7 @@ function runAction(action: Action): void {
 
 root.addEventListener("click", (event) => {
   const el = (event.target as HTMLElement).closest<HTMLElement>("button[data-action]");
-  if (!el) return;
+  if (!el || vision.handleClick(el)) return;
   switch (el.dataset.action) {
     case "apply": {
       const av = result?.actions[Number(el.dataset.index)];
@@ -514,6 +522,7 @@ root.addEventListener("click", (event) => {
 
 root.addEventListener("change", (event) => {
   const el = event.target as HTMLInputElement | HTMLSelectElement;
+  if (el instanceof HTMLInputElement && vision.handleChange(el)) return;
   const next = structuredClone(app);
   const player = Number(el.dataset.player) as PlayerId;
   switch (el.dataset.action) {
