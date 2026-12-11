@@ -2,6 +2,7 @@ import { cardLabel } from "../game/cards";
 import { type Card, JOKER } from "../game/types";
 import defaultTemplates from "../vision/defaultTemplates.json";
 import type { Frame } from "../vision/detect";
+import { templateFromPatch } from "../vision/glyph";
 import {
   type CardReading,
   classify,
@@ -14,7 +15,7 @@ import type { AppState } from "./appState";
 import { logEvent, logFrame, saveFixture } from "./logger";
 
 // 文字の切り出し方を変えたら番号を上げる（前の切り出し方で覚えた見本は合わなくなる）
-const TEMPLATE_KEY = "portau-solver:templates:v2";
+const TEMPLATE_KEY = "portau-solver:templates:v3";
 const AUTO_KEY = "portau-solver:vision-auto";
 /** 同じ読み取り結果がこの回数続いたら反映する（アニメーション中の途中経過を拾わないため）。 */
 const STABLE_FRAMES = 3;
@@ -140,7 +141,7 @@ export class VisionController {
     if (this.status) parts.push(`<p class="small vision-status">${this.status}</p>`);
     if (this.obs && this.unknowns.length === 0) {
       const buttons = [
-        '<button type="button" class="ghost small" data-action="vision-fixture" title="画面と読み取った内容を test/fixtures/ に保存します。pnpm templates で初期の見本に入ります">この画面を fixture に保存</button>',
+        '<button type="button" class="ghost small" data-action="vision-fixture" title="画面と読み取った内容を test/fixtures/ に保存します。画面認識のテストに使われます">この画面を fixture に保存</button>',
       ];
       if (!this.auto)
         buttons.unshift(
@@ -484,16 +485,17 @@ export class VisionController {
 
   private learn(index: number, card: Card): void {
     const u = this.unknowns[index];
-    if (!u?.reading.feature) {
+    const template = u?.reading.patch ? templateFromPatch(card, u.reading.patch) : null;
+    if (!u || !template) {
       this.status = "このカードは文字が見つからないので覚えられません";
       this.refresh();
       return;
     }
-    this.learned.push({ card, feature: u.reading.feature });
-    logEvent("vision-learn", { card, where: u.where, feature: u.reading.feature });
+    this.learned.push(template);
+    logEvent("vision-learn", { card, where: u.where, box: u.reading.glyphBox });
     saveLearned(this.learned);
     // 同じ形の別のカードもまとめて読めるようになることがある
-    const check = classify(u.reading.feature, this.templates);
+    const check = classify(u.reading.patch, this.templates);
     this.status = check.card === card ? `${cardLabel(card)} を覚えました` : "覚えました";
     this.reprocess();
   }
