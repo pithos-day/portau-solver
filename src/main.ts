@@ -22,7 +22,9 @@ function loadState(): AppState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const saved = { ...initialAppState(), ...(JSON.parse(raw) as Partial<AppState>) };
+      const init = initialAppState();
+      const parsed = JSON.parse(raw) as Partial<AppState>;
+      const saved = { ...init, ...parsed, rules: { ...init.rules, ...parsed.rules } };
       if (saved.board.length === SLOT_COUNT) return saved;
     }
   } catch {
@@ -54,6 +56,10 @@ if (!root) throw new Error("#app がない");
 
 function update(next: AppState): void {
   app = next;
+  // 古い結果の「反映」を押せないよう、再計算が終わるまで結果を消しておく
+  result = null;
+  solving = true;
+  solveError = "";
   saveState(app);
   scheduleSolve();
   render();
@@ -200,6 +206,7 @@ function renderSettings(): string {
       <h3>公式ページに書かれていないルール</h3>
       <label class="check"><input type="checkbox" data-action="rule-steal" ${app.rules.stealEndsTurn ? "checked" : ""} /> ジョーカーを奪うとターンが終わる</label>
       <label class="check"><input type="checkbox" data-action="rule-trade" ${app.rules.allowTradeWithoutPoints ? "checked" : ""} /> 得点が 0 でも交換できる（マイナスになる）</label>
+      <label class="check"><input type="checkbox" data-action="rule-pass" ${app.rules.allowPassWithoutDiscard ? "checked" : ""} /> 置けるカードがないとき、手札を捨てずにパスできる</label>
       <h3>計算</h3>
       <label>計算時間 <select data-action="time">
         ${[500, 1000, 2000, 5000, 10000]
@@ -379,6 +386,9 @@ root.addEventListener("change", (event) => {
       break;
     case "rule-trade":
       next.rules.allowTradeWithoutPoints = (el as HTMLInputElement).checked;
+      break;
+    case "rule-pass":
+      next.rules.allowPassWithoutDiscard = (el as HTMLInputElement).checked;
       break;
     case "time":
       next.timeLimitMs = Number(el.value);

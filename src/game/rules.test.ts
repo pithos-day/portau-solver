@@ -125,7 +125,9 @@ describe("legalActions", () => {
       ],
     });
     const kinds = legalActions(state, DEFAULT_RULES).map((a) => a.kind);
-    expect(kinds).toEqual(["steal", "discardHand", "pass"]);
+    expect(kinds).toEqual(["steal", "discardHand"]);
+    const withPass = legalActions(state, { ...DEFAULT_RULES, allowPassWithoutDiscard: true });
+    expect(withPass.map((a) => a.kind)).toEqual(["steal", "discardHand", "pass"]);
   });
 });
 

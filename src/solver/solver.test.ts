@@ -70,8 +70,8 @@ describe("solve", () => {
     expect(result.exact).toBe(true);
     expect(result.actions[0]?.action.kind).toBe("trade");
     expect(result.actions[0]?.value).toBeCloseTo(5.5);
-    const pass = result.actions.find((a) => a.action.kind === "pass");
-    expect(pass?.value).toBeCloseTo(3);
+    const discard = result.actions.find((a) => a.action.kind === "discardHand");
+    expect(discard?.value).toBeCloseTo(3);
     // 死に札の交換は 1 つにまとめる
     expect(result.actions.filter((a) => a.action.kind === "trade")).toHaveLength(1);
   });

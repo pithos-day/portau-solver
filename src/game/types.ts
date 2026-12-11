@@ -42,12 +42,15 @@ export interface Rules {
   stealEndsTurn: boolean;
   /** 得点が 0 でも交換できる（得点がマイナスになりうる）。 */
   allowTradeWithoutPoints: boolean;
+  /** 置けるカードがないとき、手札を捨てずにパスできる（山札が尽きたらいつでもパスできる）。 */
+  allowPassWithoutDiscard: boolean;
 }
 
 export const DEFAULT_RULES: Rules = {
   handSize: 4,
   stealEndsTurn: true,
   allowTradeWithoutPoints: false,
+  allowPassWithoutDiscard: false,
 };
 
 export type Action =

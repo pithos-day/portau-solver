@@ -106,8 +106,9 @@ export function legalActions(state: GameState, rules: Rules): Action[] {
   }
 
   if (places.length === 0) {
-    if (hand.length > 0 && deckTotal(state.deck) > 0) actions.push({ kind: "discardHand" });
-    actions.push({ kind: "pass" });
+    const canDiscard = hand.length > 0 && deckTotal(state.deck) > 0;
+    if (canDiscard) actions.push({ kind: "discardHand" });
+    if (!canDiscard || rules.allowPassWithoutDiscard) actions.push({ kind: "pass" });
   }
   return actions;
 }
